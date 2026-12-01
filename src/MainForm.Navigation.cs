@@ -53,7 +53,7 @@ public partial class MainForm
     SearchTriggerPill globalSearchPill;
 
     // 管理版三个工具一级页面容器
-    Panel joinNavPage, crossNavPage, timerNavPage;
+    Panel joinNavPage, crossNavPage, timerNavPage, macroNavPage;
     Label lblToolPageTip;
 
     public static string MakePinKey(string sourceTab, string title)
@@ -560,6 +560,11 @@ public partial class MainForm
         AddAdminToolDivider(timerNavPage);
         CreateTimerPanel(timerNavPage, 50);
 
+        macroNavPage = new Panel();
+        macroNavPage.BackColor = ThemePalette.Surface;
+        AddAdminToolDivider(macroNavPage);
+        CreateMacroPanel(macroNavPage, 50);
+
         lblToolPageTip = new Label();
         lblToolPageTip.Font = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Regular);
         lblToolPageTip.ForeColor = ThemePalette.TextSecondary;
@@ -572,10 +577,12 @@ public partial class MainForm
         joinNavPage.Resize += delegate { LayoutToolBar(); };
         crossNavPage.Resize += delegate { LayoutToolBar(); };
         timerNavPage.Resize += delegate { LayoutToolBar(); };
+        macroNavPage.Resize += delegate { LayoutToolBar(); LayoutMacroPanel(); };
 
         RegisterNavPage("join", "挤服助手", "实战工具", NavIconKind.Server, 0, joinNavPage);
         RegisterNavPage("cross", "屏幕准星", "实战工具", NavIconKind.Crosshair, 0, crossNavPage);
         RegisterNavPage("timer", "倒计时", "实战工具", NavIconKind.Timer, 0, timerNavPage);
+        RegisterNavPage("macros", "自定义按键", "实战工具", NavIconKind.Keyboard, 0, macroNavPage);
 
         LoadFavs();
         FillSrvList();
@@ -608,6 +615,8 @@ public partial class MainForm
                 lblToolPageTip.Text = "自定义屏幕准星样式、颜色、偏移与透明图片";
             else if (targetPage == timerNavPage)
                 lblToolPageTip.Text = "游戏内悬浮倒计时 · 支持多套方案与拖动时间轴";
+            else if (targetPage == macroNavPage)
+                lblToolPageTip.Text = "自由组合搭配快捷键（支持按住 / 连发 / 瞬时组合，切出游戏自动松键）";
         }
         LayoutToolBar();
     }
@@ -628,6 +637,7 @@ public partial class MainForm
         else if (key == "join") { MountSharedToolStrip(joinNavPage); LayoutJoin(); }
         else if (key == "cross") { MountSharedToolStrip(crossNavPage); LayoutCrossPanel(); if (crossPreview != null) crossPreview.Invalidate(); }
         else if (key == "timer") { MountSharedToolStrip(timerNavPage); LayoutTimer(); }
+        else if (key == "macros") { MountSharedToolStrip(macroNavPage); LayoutMacroPanel(); RefreshMacroListUi(); }
         else if (key == "settings") { SyncSettingsPageUi(); LayoutSettingsPage(); }
 
         UpdateHeaderBar();
@@ -660,6 +670,10 @@ public partial class MainForm
             lblHeaderSub.Text = "当前样式：" + Overlay.Styles[overlay.StyleIndex] + " · " + Overlay.ColorNames[overlay.ColorIndex];
         else if (activeNavKey == "timer")
             lblHeaderSub.Text = timerRunning ? (timerPaused ? "倒计时已暂停" : "倒计时运行中") : "常用倒计时方案与时间轴";
+        else if (activeNavKey == "macros")
+            lblHeaderSub.Text = macrosEnabled
+                ? ("已启用 " + CountEnabledMacros() + " 条规则 · " + (CountActiveMacros() > 0 ? (CountActiveMacros() + " 项运行中") : "游戏前台待命中"))
+                : "自定义按键总开关已关闭";
         else if (activeNavKey == "dev")
             lblHeaderSub.Text = "导出导入指令表，与在线版本库同步";
         else if (activeNavKey == "settings")

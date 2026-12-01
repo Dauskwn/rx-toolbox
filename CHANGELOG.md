@@ -1,5 +1,14 @@
 # 更新记录
 
+## 1.9.2（2026-12-01）
+
+### 新增功能与体验优化
+- **自定义按键（按键宏）**：左侧导航「实战工具」新增「自定义按键」独立页面，支持自由组合触发键与最多 6 个目标按键，提供「切换按住 / 切换连发 / 瞬时组合」三种模式；内置开箱即用的 `=` 自动奔跑（`W + Shift`）与 `-` 自动前进预设，支持按 `S` 自动停止与切出 GMod / 关闭热键 / 退出时自动松键防卡键，配置持久保存至 `settings.ini`（[MainForm.Macros.cs](src/MainForm.Macros.cs) / [Native.cs](src/Native.cs) / [Theme.cs](src/Theme.cs)）。
+- **挤服列表「同步线上」与布局优化**：挤服页新增「同步线上」按钮并支持启动检查更新时从独立线上清单 `servers.json` 无损增量合并（已存在 IP 自动跳过、严格保留玩家原有备注与已缓存服名）；同步调整挤服页首行工具栏间距与列表提示文案，修复 960px 默认窗体及 125% DPI 下右侧控件裁切问题（[MainForm.ServerList.cs](src/MainForm.ServerList.cs) / [MainForm.JoinAndOcr.cs](src/MainForm.JoinAndOcr.cs)）。
+- **倒计时带标注预设同步与老用户无损迁移**：从内置「标准对局(带标注)」移除已过时的首条 `17:00 事件①`（无标注默认预设「标准对局」保持不变）；启动加载配置时若检测到老用户的「标准对局(带标注)」与旧版默认 14 节点完全一致则自动无损升级，玩家自行修改过的方案严格保留不覆盖；管理版自检增至 **126 项**（[Overlay.cs](src/Overlay.cs) / [MainForm.JoinAndOcr.cs](src/MainForm.JoinAndOcr.cs) / [MainForm.SelfTest.cs](src/MainForm.SelfTest.cs)）。
+
+---
+
 ## 1.9.1（2026-11-23）
 
 ### 新增功能与界面优化

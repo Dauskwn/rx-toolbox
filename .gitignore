@@ -1,20 +1,50 @@
-dist/
-*.exe
-*.zip
-*.log
-*.rxbak
+# 运行时生成
+rx.log
+custom.txt
+data-custom.txt
+servers.txt
+settings.ini
 backups/
+*.rxbak
+*.tmp
 *.upd
 *.old
 *.old.*
-.phrases-bak/
-.deploy.env
-.worker.env
-settings.ini
-servers.txt
-custom.txt
-data-custom.txt
-phrases.new.json
 selftest.log
 dump-ui.log
+
+# 服务器数据（不外传）
+phrases.json
+phrases.new.json
+servers-online.txt
+servers-online.json
+
+# 构建产物
+*.exe
+*.zip
+data.cs
+bin/
+obj/
+
+# 解析中间产物
+_parse_report*.txt
+
+# 数据表导出（可重新生成）
+dist/*.xlsx
+phrases.before-xlsx.json
+data/snapshots/phrases.before-xlsx.json
+
+# Python 缓存
 __pycache__/
+*.pyc
+
+# 部署凭证（不要提交）
+.deploy.env
+.worker.env
+build/send_mail_direct.py
+
+# 构建产物
+dist/
+
+# 交接用的密钥清单（含真实凭据）
+密钥-接手用.md

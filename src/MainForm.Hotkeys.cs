@@ -162,7 +162,11 @@ public partial class MainForm
     void ToggleHotkeys()
     {
         hotkeysOff = !hotkeysOff;
-        if (hotkeysOff) ReleaseHotkeys();
+        if (hotkeysOff)
+        {
+            ReleaseAllActiveMacros("hotkeys-off");
+            ReleaseHotkeys();
+        }
         else ApplyHotkeys();
         UpdateHotkeyToggleButton();
         SaveSettings();
@@ -172,9 +176,7 @@ public partial class MainForm
 
     void UpdateHotkeyToggleButton()
     {
-#if ADMIN_EDITION
         SyncSettingsPageUi();
-#endif
         if (btnHotkeyOff == null) return;
         btnHotkeyOff.Text = hotkeysOff ? ("开启热键 (" + ToggleKeyName() + ")") : ("关闭热键 (" + ToggleKeyName() + ")");
         if (IsDark)
@@ -284,8 +286,8 @@ public partial class MainForm
             UpdateJoinHint();
 #if ADMIN_EDITION
             UpdateGlobalSearchShortcut();
-            SyncSettingsPageUi();
 #endif
+            SyncSettingsPageUi();
         }
         catch { }
     }

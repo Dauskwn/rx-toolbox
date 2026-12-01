@@ -26,7 +26,6 @@ public partial class MainForm
             sb.AppendLine("RX 工具箱 UI dump  " + APP_VERSION + "  " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             sb.AppendLine("title " + Text);
             sb.AppendLine("form " + ClientSize.Width + "x" + ClientSize.Height);
-#if ADMIN_EDITION
             foreach (var kv in navPages)
             {
                 Control pg = kv.Value;
@@ -35,15 +34,6 @@ public partial class MainForm
                 sb.AppendLine("[nav " + kv.Key + "] " + pg.Text + "  (" + pg.Controls.Count + " 个直接子控件)");
                 DumpControls(sb, pg, "  ", 0);
             }
-#else
-            for (int t = 0; t < tabs.TabPages.Count; t++)
-            {
-                TabPage pg = tabs.TabPages[t];
-                sb.AppendLine();
-                sb.AppendLine("[tab " + t + "] " + pg.Text + "  (" + pg.Controls.Count + " 个直接子控件)");
-                DumpControls(sb, pg, "  ", 0);
-            }
-#endif
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             if (!CanWriteDir(dir))
             {
@@ -438,14 +428,30 @@ public partial class MainForm
                 dePresets.Count == 2
                 && dePresets[0].Name == "标准对局" && dePresets[0].TotalSec == 1080 && dePresets[0].Nodes.Count == 0
                 && dePresets[1].Name == "标准对局(带标注)" && dePresets[1].TotalSec == 1080
-                && dePresets[1].Nodes.Count == 14 && dePresets[1].Nodes[1].LabelText == "15:00 轻收开门", "");
+                && dePresets[1].Nodes.Count == 13 && dePresets[1].Nodes[0].LabelText == "15:00 轻收开门", "");
 
             var nStd = dePresets[1].Nodes;
             int tc; int tf; string tl;
-            TimerChainPreset.EvaluateTimeline(nStd, 1050, 0, out tc, out tf, out tl);
-            chk("时间链 17:30 事件①标注", tc == 0 && tf == 0 && tl == "17:00 事件①", "");
-            TimerChainPreset.EvaluateTimeline(nStd, 1040, 0, out tc, out tf, out tl);
-            chk("时间链 17:20 恢复常态", tc == 0 && tf == 0 && tl == "", "");
+            TimerChainPreset.EvaluateTimeline(nStd, 930, 0, out tc, out tf, out tl);
+            chk("时间链 15:30 轻收开门标注", tc == 0 && tf == 0 && tl == "15:00 轻收开门", "");
+            TimerChainPreset.EvaluateTimeline(nStd, 920, 0, out tc, out tf, out tl);
+            chk("时间链 15:20 恢复常态", tc == 0 && tf == 0 && tl == "", "");
+
+            // 旧版默认带标注预设（含 17:00 事件①）自动迁移；玩家自行改过的保留不覆盖
+            var legPresets = TimerChainPreset.CreateDefaultPresets();
+            legPresets[1].Nodes.Insert(0, TimerChainPreset.MakeNode(0, 1050, 0, 5, -1, 0, "17:00 事件①"));
+            var legCustom = new List<TimerChainNode>();
+            for (int li = 0; li < legPresets[1].Nodes.Count; li++) legCustom.Add(legPresets[1].Nodes[li].Clone());
+            bool migOk1 = TimerChainPreset.MigrateLegacyDefaultAnnotatedPreset(legPresets, legCustom);
+
+            var editedPresets = TimerChainPreset.CreateDefaultPresets();
+            editedPresets[1].Nodes.Insert(0, TimerChainPreset.MakeNode(0, 1050, 0, 5, -1, 0, "17:00 事件①"));
+            editedPresets[1].Nodes[1].LabelText = "玩家自定义备注";
+            bool migOk2 = TimerChainPreset.MigrateLegacyDefaultAnnotatedPreset(editedPresets, null);
+            chk("倒计时旧版默认带标注预设自动迁移（未改动自动删事件①，用户改过则保留）",
+                migOk1 && legPresets[1].Nodes.Count == 13 && legPresets[1].Nodes[0].LabelText == "15:00 轻收开门"
+                && legCustom.Count == 13 && legCustom[0].LabelText == "15:00 轻收开门"
+                && !migOk2 && editedPresets[1].Nodes.Count == 14 && editedPresets[1].Nodes[1].LabelText == "玩家自定义备注", "");
             TimerChainPreset.EvaluateTimeline(nStd, 620, 0, out tc, out tf, out tl);
             chk("时间链 10:20 低频闪烁", tc == 0 && tf == 1 && tl == "", "");
             TimerChainPreset.EvaluateTimeline(nStd, 150, 0, out tc, out tf, out tl);
@@ -573,8 +579,8 @@ public partial class MainForm
                 && sawWarnLine && strippedWarn.StartsWith("【重要提醒】", StringComparison.Ordinal), "");
 #else
             chk("公开版更新日志、无管理后缀与独立更新源配置检查",
-                CHANGELOG.Length == 5
-                && CHANGELOG[0].StartsWith("1.8.0|", StringComparison.Ordinal)
+                CHANGELOG.Length == 6
+                && CHANGELOG[0].StartsWith(APP_VERSION_NUM + "|", StringComparison.Ordinal)
                 && APP_EDITION_SUFFIX == ""
                 && UPDATE_URL_DEFAULT == "https://rx-tools.pages.dev/version.json"
                 && sawWarnLine && strippedWarn.StartsWith("【重要提醒】", StringComparison.Ordinal)
@@ -828,12 +834,12 @@ public partial class MainForm
 #endif
 
             // ---- V1.9.0 HUD 渲染与下一事件预告 ----
-            var next1 = TimerChainPreset.FindNextUpcomingNode(nStd, 1060);
-            var next2 = TimerChainPreset.FindNextUpcomingNode(nStd, 960);
+            var next1 = TimerChainPreset.FindNextUpcomingNode(nStd, 960);
+            var next2 = TimerChainPreset.FindNextUpcomingNode(nStd, 920);
             var nextNone = TimerChainPreset.FindNextUpcomingNode(nStd, 10);
             chk("倒计时下一事件预告 FindNextUpcomingNode",
-                next1 != null && next1.LabelText == "17:00 事件①"
-                && next2 != null && next2.LabelText == "15:00 轻收开门"
+                next1 != null && next1.LabelText == "15:00 轻收开门"
+                && next2 != null && next2.LabelText == "14:30到13:30间 刷支援"
                 && nextNone == null, "");
 
             string pngPath = Path.Combine(tmpDir, "alpha_cross.png");
@@ -1040,23 +1046,6 @@ public partial class MainForm
                 rankAk.Count >= 1 && rankAk[0].Title == "AK47"
                 && rankJiqr.Count == 1 && rankJiqr[0].Title == "机器人", "");
 
-            bool themeMapOk = (ModeToSettingsThemeIndex(0) == 0 && ModeToSettingsThemeIndex(2) == 1 && ModeToSettingsThemeIndex(1) == 2
-                && SettingsThemeIndexToMode(0) == 0 && SettingsThemeIndexToMode(1) == 2 && SettingsThemeIndexToMode(2) == 1);
-            for (int tm = 0; tm <= 2; tm++)
-            {
-                if (SettingsThemeIndexToMode(ModeToSettingsThemeIndex(tm)) != tm) themeMapOk = false;
-            }
-            int segEvtCount = 0;
-            using (var segT = new RxSegmentedControl())
-            {
-                segT.Items = new string[] { "跟随系统", "护眼浅色", "夜间深色" };
-                segT.SelectedIndexChanged += delegate { segEvtCount++; };
-                segT.SetSelectedSilent(2);
-                segT.SetSelectedSilent(1);
-                if (segT.SelectedIndex != 1 || segEvtCount != 0) themeMapOk = false;
-            }
-            chk("设置页主题分段索引与 themeMode 双向映射且静默同步不触发事件", themeMapOk, "");
-
             string iq1, iq2, iq3, iq4, iq5;
             bool p1 = CommandPaletteForm.TryParseInlinePlayerQuery("@", out iq1);
             bool p2 = CommandPaletteForm.TryParseInlinePlayerQuery("@张三", out iq2);
@@ -1076,6 +1065,89 @@ public partial class MainForm
                 && sl2 == "选择服务器"
                 && sl3 == "1234567890123456789…", "");
 #endif
+
+            bool themeMapOk = (ModeToSettingsThemeIndex(0) == 0 && ModeToSettingsThemeIndex(2) == 1 && ModeToSettingsThemeIndex(1) == 2
+                && SettingsThemeIndexToMode(0) == 0 && SettingsThemeIndexToMode(1) == 2 && SettingsThemeIndexToMode(2) == 1);
+            for (int tm = 0; tm <= 2; tm++)
+            {
+                if (SettingsThemeIndexToMode(ModeToSettingsThemeIndex(tm)) != tm) themeMapOk = false;
+            }
+            int segEvtCount = 0;
+            using (var segT = new RxSegmentedControl())
+            {
+                segT.Items = new string[] { "跟随系统", "护眼浅色", "夜间深色" };
+                segT.SelectedIndexChanged += delegate { segEvtCount++; };
+                segT.SetSelectedSilent(2);
+                segT.SetSelectedSilent(1);
+                if (segT.SelectedIndex != 1 || segEvtCount != 0) themeMapOk = false;
+            }
+            chk("设置页主题分段索引与 themeMode 双向映射且静默同步不触发事件", themeMapOk, "");
+
+            var parsedSrv = ParseRemoteServersText(
+                "[{\"addr\":\"10.0.0.1:27015\",\"alias\":\"1服\"},"
+                + "{\"addr\":\"10.0.0.1:27015\",\"alias\":\"重复\"},"
+                + "{\"addr\":\"bad_addr\",\"alias\":\"x\"},"
+                + "{\"addr\":\"10.0.0.2:70000\",\"alias\":\"badport\"},"
+                + "{\"addr\":\"play.example.com:27016\",\"alias\":\"域名|含竖线\"}]");
+            int addedSrv;
+            string[] mergedSrv = MergeOnlineServers(
+                new string[] { "10.0.0.1:27015|我的自建备注|旧真实服名", "10.0.0.9:27015" },
+                parsedSrv, out addedSrv);
+            chk("线上服务器解析与无损合并（保留玩家原有备注与已缓存名称）",
+                parsedSrv.Count == 2
+                && parsedSrv[0][0] == "10.0.0.1:27015" && parsedSrv[0][1] == "1服"
+                && parsedSrv[1][0] == "play.example.com:27016" && parsedSrv[1][1] == "域名 含竖线"
+                && addedSrv == 1 && mergedSrv.Length == 3
+                && mergedSrv[0] == "10.0.0.1:27015|我的自建备注|旧真实服名"
+                && mergedSrv[1] == "10.0.0.9:27015"
+                && mergedSrv[2] == "play.example.com:27016|域名 含竖线", "");
+
+            // ---- 10. 自定义按键（按键宏）----
+            var defMacros = KeyMacroItem.CreateDefaultMacros();
+            string serMacros = KeyMacroItem.SerializeList(defMacros);
+            var roundMacros = KeyMacroItem.DeserializeList(serMacros);
+            var customMacro = new KeyMacroItem();
+            customMacro.Name = "测试;含|特殊,字符%";
+            customMacro.Enabled = false;
+            customMacro.TriggerVk = 0x74; // F5
+            customMacro.TriggerMod = 0x0002; // Ctrl
+            customMacro.Mode = KeyMacroItem.ModeToggleRepeat;
+            customMacro.TargetVks.Add(0x10); // 通用 Shift -> 应规范为 LShift (0xA0)
+            customMacro.TargetVks.Add(0x57); // W
+            customMacro.TargetVks.Add(0x20); // Space
+            customMacro.IntervalMs = 250;
+            customMacro.StopOnOpposite = false;
+            var customList = new List<KeyMacroItem>();
+            customList.Add(customMacro);
+            var roundCustom = KeyMacroItem.DeserializeList(KeyMacroItem.SerializeList(customList));
+            chk("自定义按键默认预设与序列化往返（含特殊字符与修饰键规范化）",
+                defMacros.Count >= 1
+                && defMacros[0].Name == "自动奔跑"
+                && defMacros[0].TriggerVk == 0xBB
+                && defMacros[0].ContainsTargetVk(0x57)
+                && defMacros[0].ContainsTargetVk(0xA0)
+                && roundMacros.Count == defMacros.Count
+                && roundMacros[0].Name == defMacros[0].Name
+                && roundCustom.Count == 1
+                && roundCustom[0].Name == customMacro.Name
+                && !roundCustom[0].Enabled
+                && roundCustom[0].TriggerVk == 0x74
+                && roundCustom[0].TriggerMod == 0x0002
+                && roundCustom[0].Mode == KeyMacroItem.ModeToggleRepeat
+                && roundCustom[0].TargetVks.Count == 3
+                && roundCustom[0].TargetVks[0] == 0xA0
+                && roundCustom[0].IntervalMs == 250
+                && !roundCustom[0].StopOnOpposite, "");
+
+            chk("自定义按键触发匹配（含自身按住 Shift 时仍可按 = 关闭与防误触）",
+                KeyMacroItem.MatchesTrigger(0xBB, 0, true, false, false, false, false, false, false)
+                && KeyMacroItem.MatchesTrigger(0xBB, 0, true, false, false, true, false, false, true)
+                && !KeyMacroItem.MatchesTrigger(0xBB, 0, true, false, false, true, false, false, false)
+                && !KeyMacroItem.MatchesTrigger(0xBB, 0, true, true, false, true, false, false, true)
+                && KeyMacroItem.MatchesTrigger(0x52, 0x0002, true, true, false, false, false, false, false)
+                && KeyMacroItem.FormatTrigger(0xBB, 0) == "="
+                && KeyMacroItem.FormatTrigger(0x52, 0x0006) == "Ctrl+Shift+R"
+                && KeyMacroItem.FormatCombo(defMacros[0].TargetVks) == "W + Shift", "");
 
             try { Directory.Delete(tmpDir, true); } catch { }
         }

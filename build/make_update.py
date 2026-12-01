@@ -35,19 +35,61 @@ def sha256_of(path):
     return h.hexdigest()
 
 
-def read_version():
-    """优先读 VERSION 文件，其次解析 program.cs 里的 AssemblyVersion"""
-    p = os.path.join(ROOT, "VERSION")
-    if os.path.isfile(p):
-        v = io.open(p, encoding="utf-8").read().strip()
-        if v:
-            return v
+def read_version(is_player=False):
+    """优先读对应版本的 VERSION 文件，其次解析 program.cs 里的 AssemblyVersion"""
+    vf_list = ("VERSION_PLAYER", "VERSION") if is_player else ("VERSION",)
+    for name in vf_list:
+        p = os.path.join(ROOT, name)
+        if os.path.isfile(p):
+            v = io.open(p, encoding="utf-8").read().strip()
+            if v:
+                return v
     p = os.path.join(ROOT, "build", "program.cs")
     if os.path.isfile(p):
+        in_else = False
         for line in io.open(p, encoding="utf-8"):
+            s = line.strip()
+            if s.startswith("#else"):
+                in_else = True
+            elif s.startswith("#endif"):
+                in_else = False
             if "AssemblyVersion" in line and '"' in line:
-                return line.split('"')[1]
+                if not is_player or in_else:
+                    return line.split('"')[1]
     return "0.0.0"
+
+
+def parse_online_servers(path):
+    """解析 servers-online.txt（每行 IP:端口|备注名，支持 # 注释）为 [{"addr":..., "alias":...}]"""
+    items = []
+    seen = set()
+    if not path or not os.path.isfile(path):
+        return items
+    with io.open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "|" in line:
+                addr, alias = line.split("|", 1)
+            else:
+                addr, alias = line, ""
+            addr = addr.strip()
+            alias = alias.replace("|", " ").replace("\r", "").replace("\n", "").strip()
+            if ":" not in addr or any(c.isspace() for c in addr):
+                continue
+            host, port_s = addr.rsplit(":", 1)
+            if not host.strip() or not port_s.isdigit():
+                continue
+            port = int(port_s)
+            if port < 1 or port > 65535:
+                continue
+            key = addr.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append({"addr": addr, "alias": alias})
+    return items
 
 
 def main():
@@ -57,6 +99,7 @@ def main():
     ap.add_argument("--version", default="", help="版本号，默认读 VERSION 文件")
     ap.add_argument("--notes", default="", help="更新说明，换行用 \\n")
     ap.add_argument("--exe", default="", help="指定 exe 路径")
+    ap.add_argument("--servers", default="", help="可选线上服务器名单文件路径（默认仓库根 servers-online.txt）")
     ap.add_argument("--fallback", default="", help="备用下载地址，可留空")
     ap.add_argument("--out", default="", help="输出目录")
     args = ap.parse_args()
@@ -82,7 +125,7 @@ def main():
         print("exe 不存在：" + exe, file=sys.stderr)
         return 1
 
-    version = args.version or read_version()
+    version = args.version or read_version(is_player)
     name = os.path.basename(exe)
     if base_url:
         url = base_url.rstrip("/") + "/" + quote(name)
@@ -127,6 +170,22 @@ def main():
         meta["dataUrl"] = data_url
         meta["dataSha256"] = data_sha
 
+    # 线上服务器列表（管理版与玩家版通用，从被 gitignore 的 servers-online.txt 生成，绝不入 GitHub）
+    srv_src = args.servers or os.path.join(ROOT, "servers-online.txt")
+    srv_items = parse_online_servers(srv_src)
+    srv_url = ""
+    srv_sha = ""
+    if srv_items:
+        srv_out = os.path.join(out, "servers.json")
+        with io.open(srv_out, "w", encoding="utf-8", newline="\n") as sf:
+            json.dump(srv_items, sf, ensure_ascii=False, indent=2)
+            sf.write("\n")
+        srv_url = (base_url.rstrip("/") + "/" + quote("servers.json")) if base_url else "servers.json"
+        srv_sha = sha256_of(srv_out)
+        print("  servers.json  " + str(len(srv_items)) + " 个服务器")
+    meta["serversUrl"] = srv_url
+    meta["serversSha256"] = srv_sha
+
     with io.open(os.path.join(out, "version.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
         f.write("\n")
@@ -163,6 +222,9 @@ def main():
             "/version.json\n"
             "  Cache-Control: no-store\n"
             "\n"
+            "/servers.json\n"
+            "  Cache-Control: no-store\n"
+            "\n"
             "/*.exe\n"
             "  Cache-Control: public, max-age=3600\n"
             "  Content-Disposition: attachment\n"
@@ -173,6 +235,9 @@ def main():
             "  Cache-Control: no-store\n"
             "\n"
             "/phrases.json\n"
+            "  Cache-Control: no-store\n"
+            "\n"
+            "/servers.json\n"
             "  Cache-Control: no-store\n"
             "\n"
             "/*.exe\n"

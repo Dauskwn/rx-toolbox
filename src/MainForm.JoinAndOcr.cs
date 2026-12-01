@@ -134,83 +134,6 @@ public partial class MainForm
 
         return page;
     }
-#else
-    void AddPlayerStripDivider(TabPage page)
-    {
-        var div = new Panel();
-        div.SetBounds(8, 50, Math.Max(100, page.ClientSize.Width - 16), 1);
-        div.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        div.BackColor = Color.FromArgb(226, 232, 240);
-        page.Controls.Add(div);
-    }
-
-    void BuildPlayerToolPages()
-    {
-        joinPage = new TabPage("挤服助手");
-        joinPage.BackColor = Color.White;
-        AddPlayerStripDivider(joinPage);
-        CreateJoinPanel(joinPage, 54);
-
-        crossPage = new TabPage("屏幕准星");
-        crossPage.BackColor = Color.White;
-        AddPlayerStripDivider(crossPage);
-        CreateCrossPanel(crossPage, 54);
-
-        timerPage = new TabPage("倒计时");
-        timerPage.BackColor = Color.White;
-        AddPlayerStripDivider(timerPage);
-        CreateTimerPanel(timerPage, 54);
-
-        lblPlayerBarTip = new Label();
-        lblPlayerBarTip.Font = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
-        lblPlayerBarTip.ForeColor = Color.FromArgb(90, 98, 112);
-        lblPlayerBarTip.AutoEllipsis = true;
-        lblPlayerBarTip.UseMnemonic = false;
-        lblPlayerBarTip.Text = "A2S 状态探测与自动挤服 · 支持手动档 / 单一 IP / 收藏轮询（OCR 自动停）";
-        lblPlayerBarTip.SetBounds(12, 17, 410, 22);
-        joinPage.Controls.Add(lblPlayerBarTip);
-        CreateToolUtilityButtons(joinPage);
-
-        joinPage.Resize += delegate { LayoutToolBar(); };
-        crossPage.Resize += delegate { LayoutToolBar(); };
-        timerPage.Resize += delegate { LayoutToolBar(); };
-
-        tabs.TabPages.Add(joinPage);
-        tabs.TabPages.Add(crossPage);
-        tabs.TabPages.Add(timerPage);
-
-        UpdatePlayerToolBar();
-        LayoutToolBar();
-        LayoutJoin();
-        LoadFavs();
-        FillSrvList();
-        ApplyModeUi();
-        UpdateHotkeyLabels();
-    }
-
-    void UpdatePlayerToolBar()
-    {
-        if (tabs == null || btnHotkey == null) return;
-        TabPage sel = tabs.SelectedTab;
-        if (sel == null && joinPage != null) sel = joinPage;
-        if (sel != joinPage && sel != crossPage && sel != timerPage) return;
-
-        if (lblPlayerBarTip != null && lblPlayerBarTip.Parent != sel) sel.Controls.Add(lblPlayerBarTip);
-        if (btnHotkeyOff != null && btnHotkeyOff.Parent != sel) sel.Controls.Add(btnHotkeyOff);
-        if (bLog != null && bLog.Parent != sel) sel.Controls.Add(bLog);
-        if (btnHotkey != null && btnHotkey.Parent != sel) sel.Controls.Add(btnHotkey);
-
-        if (lblPlayerBarTip != null)
-        {
-            if (sel == joinPage)
-                lblPlayerBarTip.Text = "A2S 状态探测与自动挤服 · 支持手动档 / 单一 IP / 收藏轮询（OCR 自动停）";
-            else if (sel == crossPage)
-                lblPlayerBarTip.Text = "桌面置顶透明准星 · 支持矢量调节与导入/粘贴自定义准星图";
-            else if (sel == timerPage)
-                lblPlayerBarTip.Text = "透明点击穿透倒计时 · 支持多方案管理与时间链变色 / 闪烁 / 标注";
-        }
-        LayoutToolBar();
-    }
 #endif
 
     Panel CreateJoinPanel(Control page, int topY)
@@ -229,13 +152,13 @@ public partial class MainForm
         btnAuto.FlatStyle = FlatStyle.Flat;
         btnAuto.FlatAppearance.BorderColor = Color.FromArgb(140, 185, 240);
         btnAuto.Cursor = Cursors.Hand;
-        btnAuto.SetBounds(8, 4, 176, 38);
+        btnAuto.SetBounds(8, 4, 146, 38);
         btnAuto.Click += delegate { ToggleStart(); };
         pJoin.Controls.Add(btnAuto);
 
         var lblMode = new Label();
         lblMode.Text = "模式：";
-        lblMode.SetBounds(192, 13, 44, 22);
+        lblMode.SetBounds(158, 13, 44, 22);
         pJoin.Controls.Add(lblMode);
 
         rbTapMode = new RadioButton(); rbTapMode.Checked = true; rbTapMode.Visible = false;
@@ -247,7 +170,7 @@ public partial class MainForm
 
         segJoinMode = new RxSegmentedControl();
         segJoinMode.Items = new string[] { "手动档", "单一 IP", "收藏轮询" };
-        segJoinMode.SetBounds(238, 8, 252, 30);
+        segJoinMode.SetBounds(204, 8, 198, 30);
         segJoinMode.SelectedIndexChanged += delegate
         {
             suppressModeEvent = true;
@@ -263,7 +186,7 @@ public partial class MainForm
         btnGuide = new Button();
         btnGuide.Text = "?";
         btnGuide.Font = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Bold);
-        btnGuide.SetBounds(498, 10, 26, 26);
+        btnGuide.SetBounds(408, 10, 26, 26);
         btnGuide.Click += delegate { ShowGuide(); };
         pJoin.Controls.Add(btnGuide);
 
@@ -273,21 +196,21 @@ public partial class MainForm
 
         var lblSpeed = new Label();
         lblSpeed.Text = "间隔：";
-        lblSpeed.SetBounds(534, 13, 44, 22);
+        lblSpeed.SetBounds(440, 13, 44, 22);
         pJoin.Controls.Add(lblSpeed);
 
         cmbSpeed = new ThemedComboBox();
         cmbSpeed.DropDownStyle = ComboBoxStyle.DropDownList;
         cmbSpeed.Items.AddRange(TapIntervals);
         cmbSpeed.SelectedIndex = 1;
-        cmbSpeed.SetBounds(580, 10, 90, 26);
+        cmbSpeed.SetBounds(486, 10, 90, 26);
         cmbSpeed.SelectedIndexChanged += delegate { SaveSettings(); RefreshUi(true); };
         pJoin.Controls.Add(cmbSpeed);
 
         chkOcr = new CheckBox();
         chkOcr.Text = "OCR 识别进服后自动停";
         chkOcr.Checked = true;
-        chkOcr.SetBounds(682, 12, 180, 24);
+        chkOcr.SetBounds(582, 12, 182, 24);
         chkOcr.CheckedChanged += delegate
         {
             SaveSettings();
@@ -297,7 +220,9 @@ public partial class MainForm
         pJoin.Controls.Add(chkOcr);
 
         lblListHint = new Label();
-        lblListHint.Text = "服务器列表：单击选中＝单一 IP 目标　·　勾选＝参与收藏轮询（点表头可按空位排序）";
+        lblListHint.Text = "单击选中目标服务器，点表头可排序";
+        lblListHint.AutoEllipsis = true;
+        lblListHint.UseMnemonic = false;
         lblListHint.ForeColor = Color.FromArgb(70, 90, 110);
         lblListHint.SetBounds(8, 52, 540, 22);
         pJoin.Controls.Add(lblListHint);
@@ -323,6 +248,18 @@ public partial class MainForm
         btnRefreshFav.SetBounds(832, 46, 104, 28);
         btnRefreshFav.Click += delegate { RefreshAllFavs(); };
         pJoin.Controls.Add(btnRefreshFav);
+
+        btnSyncSrv = new Button();
+        btnSyncSrv.Text = "同步线上";
+        btnSyncSrv.BackColor = Color.FromArgb(244, 248, 255);
+        btnSyncSrv.ForeColor = Color.FromArgb(24, 64, 128);
+        btnSyncSrv.FlatStyle = FlatStyle.Flat;
+        btnSyncSrv.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
+        btnSyncSrv.SetBounds(742, 46, 82, 28);
+        btnSyncSrv.Click += delegate { TriggerManualServerSync(); };
+        var tipSyncSrv = new ToolTip(uiComponents);
+        tipSyncSrv.SetToolTip(btnSyncSrv, "从线上同步最新服务器列表并合并（已有 IP 保留你的备注）");
+        pJoin.Controls.Add(btnSyncSrv);
 
         lvSrv = new BufferedListView();
         lvSrv.View = View.Details;
@@ -1446,19 +1383,11 @@ public partial class MainForm
         int pageW = btnHotkey.Parent.ClientSize.Width;
         if (pageW < 400) pageW = 400;
         int ty = 6;
-#if !ADMIN_EDITION
-        ty = 10;
-#endif
         if (btnHotkey != null) btnHotkey.SetBounds(pageW - 8 - 104, ty, 104, 34);
         if (bLog != null) bLog.SetBounds(pageW - 8 - 104 - 8 - 96, ty, 96, 34);
         if (btnHotkeyOff != null) btnHotkeyOff.SetBounds(pageW - 8 - 104 - 8 - 96 - 8 - 176, ty, 176, 34);
-#if ADMIN_EDITION
         if (lblToolPageTip != null && btnHotkeyOff != null)
             lblToolPageTip.SetBounds(12, ty + 6, Math.Max(120, btnHotkeyOff.Left - 24), 22);
-#else
-        if (lblPlayerBarTip != null && btnHotkeyOff != null)
-            lblPlayerBarTip.SetBounds(12, 17, Math.Max(120, btnHotkeyOff.Left - 24), 22);
-#endif
     }
 
     void LayoutTimer()
@@ -1466,15 +1395,6 @@ public partial class MainForm
         if (pTimerPanel == null) return;
         int W = pTimerPanel.ClientSize.Width;
         int H = pTimerPanel.ClientSize.Height;
-        try
-        {
-            if (tabs != null && pTimerPanel.Parent != null)
-            {
-                int cap = tabs.DisplayRectangle.Height - pTimerPanel.Top - 6;
-                if (cap > 200 && cap < H) H = cap;
-            }
-        }
-        catch { }
         if (W < 600) W = 600;
         if (H < 300) H = 300;
 
@@ -2409,6 +2329,7 @@ public partial class MainForm
     // ---------- 配置持久化 ----------
     void LoadSettings()
     {
+        bool migratedTimerPreset = false;
         try
         {
             if (string.IsNullOrEmpty(settingsPath) || !File.Exists(settingsPath)) return;
@@ -2498,6 +2419,11 @@ public partial class MainForm
                     crossPresets = CrosshairPreset.DeserializePresets(v);
                     continue;
                 }
+                if (k == "KeyMacros")
+                {
+                    keyMacros = KeyMacroItem.DeserializeList(v);
+                    continue;
+                }
                 if (k == "CrossImg")
                 {
                     crossImgToLoad = v;
@@ -2583,11 +2509,19 @@ public partial class MainForm
                     timerUseCard = (iv != 0);
                     if (chkTimerCard != null) chkTimerCard.Checked = timerUseCard;
                 }
-#if ADMIN_EDITION
                 else if (k == "NavCollapsed")
                 {
                     navRailCollapsed = (iv != 0);
                 }
+                else if (k == "KeyMacrosEnabled")
+                {
+                    macrosEnabled = (iv != 0);
+                }
+                else if (k == "KeyMacrosGameOnly")
+                {
+                    macrosGameOnly = (iv != 0);
+                }
+#if ADMIN_EDITION
                 else if (k == "PaletteOpacity" && iv >= CommandPaletteForm.MinOpacityPct && iv <= CommandPaletteForm.MaxOpacityPct)
                 {
                     paletteOpacityPct = iv;
@@ -2685,6 +2619,9 @@ public partial class MainForm
             }
             if (hasTimerChains)
             {
+                migratedTimerPreset = TimerChainPreset.MigrateLegacyDefaultAnnotatedPreset(timerPresets, loadedCustomNodes);
+                if (migratedTimerPreset)
+                    Native.Log("timer preset migrated: removed legacy 17:00 事件①");
                 activePresetIdx = (loadedPresetIdx >= 0 && loadedPresetIdx < timerPresets.Count)
                     ? loadedPresetIdx : (timerPresets.Count > 0 && loadedPresetIdx >= 0 ? 0 : -1);
                 if (hasCustomChain && loadedCustomNodes != null)
@@ -2725,12 +2662,12 @@ public partial class MainForm
             SyncCrossPresetUiState();
             overlay.Invalidate();
             if (crossPreview != null) crossPreview.Invalidate();
-#if ADMIN_EDITION
             SyncSettingsPageUi();
-#endif
+            RefreshMacroListUi();
         }
         catch (Exception ex) { Native.Log("settings load: " + ex.Message); }
         finally { suppressTimerCtrl = false; suppressSettingsSave = false; }
+        if (migratedTimerPreset) SaveSettings();
     }
 
     // 把当前列表的勾选状态记到偏好集合里（用户手动勾选时调用）
@@ -2786,10 +2723,13 @@ public partial class MainForm
             sb.Append("TimerCustomChain=").Append(TimerChainPreset.SerializeNodes(timerNodes)).Append("\r\n");
             sb.Append("JMode=").Append(JoinModeIdx).Append("\r\n");
             sb.Append("AutoUpdate=").Append(autoUpdateOn ? 1 : 0).Append("\r\n");
+            sb.Append("NavCollapsed=").Append(navRailCollapsed ? 1 : 0).Append("\r\n");
+            sb.Append("KeyMacrosEnabled=").Append(macrosEnabled ? 1 : 0).Append("\r\n");
+            sb.Append("KeyMacrosGameOnly=").Append(macrosGameOnly ? 1 : 0).Append("\r\n");
+            sb.Append("KeyMacros=").Append(KeyMacroItem.SerializeList(keyMacros)).Append("\r\n");
 #if ADMIN_EDITION
             sb.Append("DataUpdateMode=").Append(dataUpdateMode).Append("\r\n");
             sb.Append("DevTools=").Append(devToolsOn ? 1 : 0).Append("\r\n");
-            sb.Append("NavCollapsed=").Append(navRailCollapsed ? 1 : 0).Append("\r\n");
             sb.Append("PaletteOpacity=").Append(paletteOpacityPct).Append("\r\n");
             sb.Append("PaletteDock=").Append(paletteDockMode).Append("\r\n");
             if (recentTargets.Count > 0)
@@ -2878,12 +2818,13 @@ public partial class MainForm
         {
             lblListHint.Visible = !tap;
             lblListHint.Text = tap
-                ? "手动档无需选服：在游戏内点击连接后，由工具连续发送回车"
-                : (poll ? "服务器列表：勾选参与轮询的服务器（支持全选），点击“↻ 刷新人数”查询在线情况（点击表头可排序）"
-                        : "服务器列表：单击选中需要加入的服务器，点击“↻ 刷新人数”查询在线情况（点击表头可排序）");
+                ? "手动档无需选服：在游戏内点连接后自动连按回车"
+                : (poll ? "勾选要轮询的服务器，点表头可排序"
+                        : "单击选中目标服务器，点表头可排序");
         }
         if (btnCheckAll != null) btnCheckAll.Visible = poll;
         if (btnUncheckAll != null) btnUncheckAll.Visible = poll;
+        if (btnSyncSrv != null) btnSyncSrv.Visible = !tap;
         if (btnRefreshFav != null) btnRefreshFav.Visible = !tap;
         if (lblTapGuide != null) lblTapGuide.Visible = tap;
 

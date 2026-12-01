@@ -18,12 +18,15 @@ using Windows.Storage.Streams;
 
 public partial class MainForm : Form
 {
-    public const string APP_VERSION = "V1.9.1";
+#if ADMIN_EDITION
+    public const string APP_VERSION = "V1.9.2";
+#else
+    public const string APP_VERSION = "V1.8.1";
+#endif
 
     Overlay overlay;
     Toast toast;
     System.Windows.Forms.Timer tick;
-    Label lblStatus;
     ComboBox cmbSpeed;
     ComboBox cmbStyle;
     ComboBox cmbColor;
@@ -49,15 +52,12 @@ public partial class MainForm : Form
     string lastTrayText = "";
     RxSegmentedControl segJoinMode;
     Button btnAuto;
-    TabControl tabs;
 
     bool autoOn = false;
     bool typingOn = false;
     volatile bool isClosing = false;
     public static bool IsDark = false;
     int themeMode = 2;   // 0 = 跟随系统，1 = 夜间深色，2 = 护眼浅色（默认）
-    Panel bottomBar;
-    Label lblThemeSwitch;
 #if ADMIN_EDITION
     Button bToolJoin, bToolCross, bToolTimer;
     int toolSubIdx = 0;
@@ -125,20 +125,18 @@ public partial class MainForm : Form
 #if ADMIN_EDITION
     public const string UPDATE_URL_DEFAULT = "https://rx-toolbox.pages.dev/version.json";
     public const string APP_EDITION_SUFFIX = "（管理版）";
+    public const string APP_VERSION_NUM = "1.9.2";
 #else
     public const string UPDATE_URL_DEFAULT = "https://rx-tools.pages.dev/version.json";
     public const string APP_EDITION_SUFFIX = "";
+    public const string APP_VERSION_NUM = "1.8.1";
 #endif
-    public const string APP_VERSION_NUM = "1.9.1";
-    public const string APP_BUILD_DATE = "2026-11-23";
+    public const string APP_BUILD_DATE = "2026-12-01";
     string updateUrl = UPDATE_URL_DEFAULT;
-#if ADMIN_EDITION
-    Control aboutPage, customPage, devPage, settingsPage;
-#else
-    TabPage aboutPage, spacerPage, customPage;
-#endif
+    Control aboutPage, customPage, settingsPage;
     string dataRootDir = "";
 #if ADMIN_EDITION
+    Control devPage;
     int dataUpdateMode = 0;   // 0 = 询问是否替换，1 = 自动替换未修改页，2 = 仅下载保存为 phrases.new.json
     ComboBox cmbDataUpdateMode;
     Label lblPendingDataState;
@@ -157,9 +155,6 @@ public partial class MainForm : Form
     int onlinePickerSortMode = 0;
     Button btnOnlinePlayers;
     readonly Dictionary<string, OnlinePlayerCache> onlinePlayerCache = new Dictionary<string, OnlinePlayerCache>(StringComparer.OrdinalIgnoreCase);
-#else
-    TabPage joinPage, crossPage, timerPage;
-    Label lblPlayerBarTip;
 #endif
     Panel changelogHost;
     Label lblUpdState;
@@ -168,8 +163,10 @@ public partial class MainForm : Form
     CheckBox chkAutoUpdate;
     Thread updThread;
     volatile bool updBusy;
+    volatile bool srvSyncBusy;
     string updLatestUrl = "", updLatestFallback = "", updLatestVersion = "";
     string updLatestSha = "";
+    string updLatestServersUrl = "", updLatestServersSha = "";
     bool startupCheckDone;
     bool autoUpdateOn = true;
 
@@ -289,7 +286,7 @@ public partial class MainForm : Form
     Panel pJoinPanel;
     RadioButton rbTapMode, rbOneIp, rbPollMode;
     BufferedListView lvSrv;
-    Button btnRefreshFav, btnCheckAll, btnUncheckAll, btnAddFav, btnPasteFav, btnDelFav, btnEditFav;
+    Button btnRefreshFav, btnSyncSrv, btnCheckAll, btnUncheckAll, btnAddFav, btnPasteFav, btnDelFav, btnEditFav;
     ContextMenuStrip cmsSrv;
     Label lblListHint, lblJoinHint, lblNewIp, lblNewAlias, lblTapGuide, lblCrossHint;
     TextBox txtNewIp, txtNewAlias;
@@ -462,8 +459,9 @@ public partial class MainForm : Form
                 if (!isClosing && !IsDisposed && IsHandleCreated)
                 {
                     PerformLayout();
-                    if (tabs != null && tabs.SelectedTab != null)
-                        tabs.SelectedTab.PerformLayout();
+                    Control activePage;
+                    if (navPages != null && !string.IsNullOrEmpty(activeNavKey) && navPages.TryGetValue(activeNavKey, out activePage) && activePage != null)
+                        activePage.PerformLayout();
                     Invalidate(true);
                 }
             }
@@ -524,89 +522,15 @@ public partial class MainForm : Form
 #if ADMIN_EDITION
         BuildAdminShell(tabTitles, tabItems);
 #else
-        bottomBar = new Panel();
-        bottomBar.Dock = DockStyle.Bottom;
-        bottomBar.Height = 32;
-        bottomBar.Padding = new Padding(0, 1, 0, 0);
-        bottomBar.BackColor = Color.FromArgb(241, 245, 249);
-        bottomBar.Paint += delegate(object snd, PaintEventArgs pe)
-        {
-            using (var pen = new Pen(IsDark ? Color.FromArgb(48, 54, 61) : Color.FromArgb(226, 232, 240)))
-                pe.Graphics.DrawLine(pen, 0, 0, bottomBar.Width, 0);
-        };
-
-        lblThemeSwitch = new Label();
-        lblThemeSwitch.Dock = DockStyle.Right;
-        lblThemeSwitch.Width = 160;
-        lblThemeSwitch.Padding = new Padding(0, 0, 10, 0);
-        lblThemeSwitch.TextAlign = ContentAlignment.MiddleRight;
-        lblThemeSwitch.UseMnemonic = false;
-        lblThemeSwitch.Cursor = Cursors.Hand;
-        lblThemeSwitch.BackColor = Color.FromArgb(241, 245, 249);
-        lblThemeSwitch.ForeColor = Color.FromArgb(37, 99, 235);
-        lblThemeSwitch.Font = TrackFont("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
-        lblThemeSwitch.Click += delegate
-        {
-            themeMode = (themeMode + 1) % 3;
-            ApplyTheme();
-            SaveSettings();
-        };
-        var tipTheme = new ToolTip(uiComponents);
-        tipTheme.InitialDelay = 300;
-        tipTheme.SetToolTip(lblThemeSwitch, "单击切换主题：护眼浅色 / 跟随系统 / 夜间深色");
-
-        lblStatus = new Label();
-        lblStatus.Dock = DockStyle.Fill;
-        lblStatus.Padding = new Padding(10, 0, 0, 0);
-        lblStatus.TextAlign = ContentAlignment.MiddleLeft;
-        lblStatus.AutoEllipsis = true;
-        lblStatus.UseMnemonic = false;
-        lblStatus.BackColor = Color.FromArgb(241, 245, 249);
-        lblStatus.ForeColor = Color.FromArgb(51, 65, 85);
-
-        bottomBar.Controls.Add(lblStatus);
-        bottomBar.Controls.Add(lblThemeSwitch);
-        lblStatus.BringToFront();
-
-        tabs = new ThemedTabControl();
-        tabs.Dock = DockStyle.Fill;
-        Controls.Add(tabs);
-        Controls.Add(bottomBar);
-
-        BuildPlayerToolPages();
-        customPage = BuildCustomPage();
-        tabs.TabPages.Add(customPage);
-        aboutPage = BuildAboutPage();
-        spacerPage = new TabPage("");
-        tabs.TabPages.Add(spacerPage);          // 只占宽度，把「关于」推到最右侧
-        tabs.TabPages.Add(aboutPage);
-
-        tabs.Selecting += delegate(object s2, TabControlCancelEventArgs e2)
-        {
-            if (e2.TabPage == spacerPage) e2.Cancel = true;   // 空白页不可选中
-        };
-        tabs.Resize += delegate { LayoutAboutTab(); };
-        tabs.SelectedIndexChanged += delegate
-        {
-            UpdatePlayerToolBar();
-            LayoutToolBar();
-            if (pJoinPanel != null && pJoinPanel.Visible)
-            {
-                try { LayoutJoin(); } catch { }
-            }
-            if (pTimerPanel != null && pTimerPanel.Visible)
-            {
-                try { LayoutTimer(); } catch { }
-            }
-        };
+        BuildPlayerShell();
 #endif
 
         LoadSettings();
         InitTrayIcon();
         UpdateTrayIconVisibility();
         SyncCrossPresetUiState();
-#if ADMIN_EDITION
         if (navRail != null) navRail.SetCollapsed(navRailCollapsed);
+#if ADMIN_EDITION
         if (chkDevTools != null)
         {
             devToolsLoading = true;
@@ -622,28 +546,21 @@ public partial class MainForm : Form
         if (!string.IsNullOrEmpty(crossImgToLoad)) LoadCrosshairImage(crossImgToLoad, true);
 
         string startTab = Environment.GetEnvironmentVariable("RX_START_TAB");
-#if ADMIN_EDITION
         if (!string.IsNullOrEmpty(startTab))
         {
             int si;
             if (navPages.ContainsKey(startTab)) SwitchNavPage(startTab);
+#if ADMIN_EDITION
             else if (int.TryParse(startTab, out si) && si >= 0 && si < dataTabLabels.Length)
                 SwitchNavPage("data:" + si);
-        }
 #else
-        try
-        {
-            if (tabs != null && tabs.TabPages.Count > 0 && string.IsNullOrEmpty(startTab))
-                tabs.SelectedIndex = 0;
-        }
-        catch { }
-        if (!string.IsNullOrEmpty(startTab))
-        {
-            int si;
-            if (int.TryParse(startTab, out si) && si >= 0 && si < tabs.TabPages.Count)
-                tabs.SelectedIndex = si;
-        }
+            else if (int.TryParse(startTab, out si))
+            {
+                string[] numMap = { "join", "cross", "timer", "custom", "about", "settings" };
+                if (si >= 0 && si < numMap.Length) SwitchNavPage(numMap[si]);
+            }
 #endif
+        }
 
         tick = new System.Windows.Forms.Timer();
         tick.Interval = 20;
@@ -761,14 +678,6 @@ public partial class MainForm : Form
 #endif
 
     // ===================== 主题系统（跟随系统 / 夜间深色 / 护眼浅色） =====================
-    void UpdateThemeSwitchLabel()
-    {
-        if (lblThemeSwitch == null) return;
-        if (themeMode == 0) lblThemeSwitch.Text = IsDark ? "🌓 主题：跟随系统(暗)" : "🌓 主题：跟随系统(亮)";
-        else if (themeMode == 1) lblThemeSwitch.Text = "🌙 主题：夜间深色";
-        else lblThemeSwitch.Text = "☀ 主题：护眼浅色";
-    }
-
 #if ADMIN_EDITION
     void ApplyToolSubTabStyle()
     {
@@ -1056,10 +965,7 @@ public partial class MainForm : Form
                 }
                 else
                 {
-                    if (root == lblStatus || root == lblThemeSwitch)
-                        root.BackColor = darkPanelBg;
-                    else
-                        root.BackColor = Color.Transparent;
+                    root.BackColor = Color.Transparent;
 
                     if (lnk != null)
                     {
@@ -1067,10 +973,6 @@ public partial class MainForm : Form
                         lnk.VisitedLinkColor = darkBlue;
                         lnk.ActiveLinkColor = Color.FromArgb(121, 192, 255);
                         lnk.ForeColor = darkText;
-                    }
-                    else if (root == lblThemeSwitch)
-                    {
-                        root.ForeColor = Color.FromArgb(121, 192, 255);
                     }
                     else if (of.R > 140 && of.B < 50)
                     {
@@ -1096,7 +998,7 @@ public partial class MainForm : Form
             }
             else
             {
-                if (root == lblTapGuide || root == lblStatus || root == lblThemeSwitch)
+                if (root == lblTapGuide)
                     root.BackColor = ob;
                 else if (ob == Color.White || ob == Color.FromArgb(250, 251, 253) || ob == Color.FromArgb(247, 249, 252)
                     || ob == Color.FromArgb(242, 246, 252) || ob == Color.Transparent)
@@ -1123,11 +1025,8 @@ public partial class MainForm : Form
         if (IsHandleCreated) Native.SetDarkTitleBar(Handle, IsDark);
 
         BackColor = ThemePalette.Canvas;
-        if (bottomBar != null) bottomBar.BackColor = IsDark ? Color.FromArgb(28, 33, 40) : Color.FromArgb(241, 245, 249);
 
         ThemeControlTree(this);
-#if ADMIN_EDITION
-        if (adminRightHost != null) adminRightHost.BackColor = ThemePalette.Canvas;
         if (headerBar != null)
         {
             headerBar.BackColor = ThemePalette.Surface;
@@ -1138,12 +1037,14 @@ public partial class MainForm : Form
         if (pageHost != null) pageHost.BackColor = ThemePalette.Surface;
         if (navRail != null) navRail.Invalidate();
         if (statusPillBar != null) statusPillBar.Invalidate();
+#if ADMIN_EDITION
+        if (adminRightHost != null) adminRightHost.BackColor = ThemePalette.Canvas;
         if (btnGlobalSearch != null) btnGlobalSearch.Invalidate();
         if (favWrapList != null) favWrapList.Invalidate();
         if (favSegMode != null) favSegMode.Invalidate();
         ApplyToolSubTabStyle();
 #else
-        UpdatePlayerToolBar();
+        if (playerRightHost != null) playerRightHost.BackColor = ThemePalette.Canvas;
 #endif
         if (segJoinMode != null) segJoinMode.Invalidate();
         if (timerTimeline != null) timerTimeline.Invalidate();
@@ -1152,7 +1053,6 @@ public partial class MainForm : Form
         UpdateHotkeyToggleButton();
         UpdateTimerButtonsStyle();
         UpdateTimerUi();
-        UpdateThemeSwitchLabel();
 
         if (lvSrv != null)
         {
@@ -1165,11 +1065,14 @@ public partial class MainForm : Form
             UpdateTimerChainRowsState();
             lvTimerChain.RefreshTheme();
         }
+        if (lvMacros != null)
+        {
+            RefreshMacroListUi();
+            lvMacros.RefreshTheme();
+        }
         RenderChangelog();
         SyncCrossPresetUiState();
-#if ADMIN_EDITION
         SyncSettingsPageUi();
-#endif
         RefreshUi(true);
         Invalidate(true);
     }
@@ -1339,7 +1242,6 @@ public partial class MainForm : Form
         if (!force && (DateTime.Now - lastUi).TotalMilliseconds < 400) return;
         lastUi = DateTime.Now;
         int m = JoinModeIdx;
-        string modeName = (m == 0) ? "手动档" : ((m == 2) ? "收藏轮询" : "单一 IP");
 
         string tg;
         if (autoOn && typingOn && targets != null && targets.Count > 0)
@@ -1364,11 +1266,6 @@ public partial class MainForm : Form
             tg = selAddr.Length > 0 ? selAddr : "未选服";
         }
 
-        string run;
-        if (!autoOn) run = "已停止";
-        else if (typingOn) run = "粘贴中";
-        else run = "回车中";
-
         // 挤服进行中：顶部常驻提醒（含当前热键），停止后自动收起
         if (autoOn || typingOn)
         {
@@ -1384,19 +1281,10 @@ public partial class MainForm : Form
 
 #if ADMIN_EDITION
         UpdateAdminStatusPills();
-        UpdateHeaderBar();
 #else
-        if (lblStatus != null)
-        {
-            string ocr = (chkOcr == null || chkOcr.Checked) ? "OCR开" : "OCR关";
-            lblStatus.Text = string.Format("准星：{0} ({1})　|　挤服：{2} [{3} · {4} · {5}ms]　|　{6}　|　热键{7}　|　已发送 {8} 次",
-                overlay.Visible ? "开启" : "关闭",
-                Overlay.Styles[overlay.StyleIndex],
-                run, modeName, tg, IntervalMs, ocr,
-                hotkeysOff ? "关(" + ToggleKeyName() + "开)"
-                    : (HotkeysOk() ? "开" : "冲突"), sent);
-        }
+        UpdatePlayerStatusPills();
 #endif
+        UpdateHeaderBar();
         UpdateTrayTooltip();
     }
 
@@ -1549,10 +1437,11 @@ public partial class MainForm : Form
             }
         }
 
-        // 动态节能频率：空闲时 160ms，有活动挤服/倒计时/悬浮窗/轮询热键时保持 20ms 高响应
+        // 动态节能频率：空闲时 160ms，有活动挤服/倒计时/悬浮窗/轮询热键/游戏内自定义按键时保持 20ms 高响应
+        TickKeyMacros();
         if (tick != null)
         {
-            int wantInterval = (autoOn || timerRunning || needOverlay || needTimer || anyUnreg) ? 20 : 160;
+            int wantInterval = (autoOn || timerRunning || needOverlay || needTimer || anyUnreg || IsMacroTickHighFreqNeeded()) ? 20 : 160;
             if (tick.Interval != wantInterval) tick.Interval = wantInterval;
         }
 
@@ -1636,7 +1525,8 @@ public partial class MainForm : Form
         Native.ShowWindow(Handle, 5);
         try
         {
-            if (tabs != null) { tabs.PerformLayout(); LayoutAboutTab(); }
+            if (pageHost != null) pageHost.PerformLayout();
+            LayoutHeaderBar();
             LayoutToolBar();
             if (pJoinPanel != null) LayoutJoin();
             LayoutCrossPanel();
@@ -1704,8 +1594,6 @@ public partial class MainForm : Form
 #if ADMIN_EDITION
         CheckPendingDataOnStartup();
         CheckLegacyMigrationNoticeOnStartup();
-#else
-        UpdatePlayerToolBar();
 #endif
         // 启动后静默检查更新（失败不打扰）
         if (autoUpdateOn && !startupCheckDone)
@@ -1878,6 +1766,7 @@ public partial class MainForm : Form
         isClosing = true;
         try
         {
+            ReleaseAllActiveMacros("close");
             if (autoOn || typingOn)
                 StopActiveJoin(null, "close: stop active join");
         }

@@ -18,45 +18,15 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
-    void LayoutAboutTab()
-    {
-#if !ADMIN_EDITION
-        if (tabs == null || spacerPage == null || aboutPage == null) return;
-        try
-        {
-            int w = tabs.ClientSize.Width;
-            if (w < 260) return;
-            int target = w - 6;                       // "关于"右边要贴到这里
-            spacerPage.Text = "";
-            tabs.PerformLayout();
-
-            // 二分找空格数：让"关于"的右边界尽量贴近 target 且不换到第二行
-            int aboutIdx = tabs.TabPages.IndexOf(aboutPage);
-            if (aboutIdx < 0) return;
-            int rowY = tabs.GetTabRect(0).Y;
-            int lo = 0, hi = 400, best = 0;
-            for (int iter = 0; iter < 9; iter++)
-            {
-                int mid = (lo + hi) / 2;
-                spacerPage.Text = mid == 0 ? "" : new string(' ', mid);
-                tabs.PerformLayout();
-                Rectangle ar = tabs.GetTabRect(aboutIdx);
-                if (ar.Y == rowY && ar.Right <= target) { best = mid; lo = mid + 1; }
-                else hi = mid - 1;
-                if (lo > hi) break;
-            }
-            spacerPage.Text = best == 0 ? "" : new string(' ', best);
-            tabs.PerformLayout();
-        }
-        catch { }
-#endif
-    }
-
     // ---------------- 更新日志 ----------------
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
 #if ADMIN_EDITION
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.2|2026-12-01|" +
+            "新增「自定义按键（按键宏）」一级页面（支持自由组合搭配触发键与目标按键，提供切换按住 / 切换连发 / 瞬时组合三种模式；内置 = 键自动奔跑 W + Shift 等预设，并支持切出游戏、按 S、关闭热键及退出软件自动松键防卡键）~" +
+            "挤服助手新增「同步线上」按钮与启动静默增量合并（已有 IP 自动跳过并保留原有备注），同步优化挤服页工具栏与提示间距防止 960px 窗口及高缩放下裁切~" +
+            "倒计时「标准对局(带标注)」预设移除已过时的首条 17:00 事件①（无标注默认预设未动），未自行改过该预设的老用户升级后将自动无损迁移（管理版自检增至 126 项）",
         "1.9.1|2026-11-23|" +
             "新增实时「在线选人」弹窗与 Alt+K 快捷搜索原地 @ 选人（输入 @、点目标胶囊或 Ctrl+T 切换）：同步挤服收藏夹名单，支持拼音搜索、隐藏 Bot、查找我在哪个服；含分号的目标名自动加引号防止控制台误拆句~" +
             "新增独立「设置」页：集中管理主题/托盘、快捷搜索与选人偏好、全局热键、数据更新与备份、日志占用清理与开发者入口，并与状态栏/Alt+K 双向实时同步；「关于与更新」页同步瘦身，左侧导航栏支持紧凑窗口自适应缩放~" +
@@ -115,6 +85,10 @@ public partial class MainForm
 #else
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.8.1|2026-11-23|" +
+            "界面升级为「左侧可折叠导航栏 + 顶部信息栏 + 底部交互状态胶囊栏」与独立「设置」页：支持点击底栏胶囊直切准星/跳页/热键/三档主题，并支持「关闭时缩进系统托盘」与导航栏折叠持久化~" +
+            "屏幕准星新增可视化方案卡片条（内置 4 套、最多保存 6 套自定义方案）与中心位置 ±20px 微调；挤服页新增「同步线上」按钮及启动自动增量合并线上服务器列表（重复 IP 自动保留玩家备注）~" +
+            "底层与体验优化：OCR 改用零 PNG 内存直传不阻塞、强制 HTTPS 更新校验与防降级、自定义文案与「关于与更新 → 更多设置…」快捷跳转同步升级",
         "1.8.0|2026-11-17|" +
             "调整主界面结构：将「挤服助手」「屏幕准星」「倒计时」独立为主标签页直接切换，右上角常驻「关闭热键」「查看日志」「热键设置」工具栏~" +
             "自定义页支持按标题与正文关键词实时筛选卡片（按 Esc 清空），并保留快捷编辑与剪贴板一键复制~" +
@@ -294,18 +268,10 @@ public partial class MainForm
         return y + lbl.Height + 4;
     }
 
-#if ADMIN_EDITION
     Panel BuildAboutPage()
-#else
-    TabPage BuildAboutPage()
-#endif
     {
-#if ADMIN_EDITION
         var page = new Panel();
         page.Text = "关于";
-#else
-        var page = new TabPage("关于");
-#endif
         page.BackColor = Color.White;
 
         var host = new Panel();
@@ -374,43 +340,6 @@ public partial class MainForm
         tipHelp.SetToolTip(btnUpdHelp, "更新下载不保证稳定，点这里看说明");
         host.Controls.Add(btnUpdHelp);
 
-#if !ADMIN_EDITION
-        chkAutoUpdate = new CheckBox();
-        chkAutoUpdate.Text = "启动时自动检查更新";
-        chkAutoUpdate.Font = fSmall;
-        chkAutoUpdate.SetBounds(x + 318, y + 6, 190, 24);
-        chkAutoUpdate.Checked = autoUpdateOn;
-        chkAutoUpdate.CheckedChanged += delegate
-        {
-            autoUpdateOn = chkAutoUpdate.Checked;
-            SaveSettings();
-        };
-        host.Controls.Add(chkAutoUpdate);
-
-        var btnReleases = new Button();
-        btnReleases.Text = "GitHub 发布页";
-        btnReleases.FlatStyle = FlatStyle.Flat;
-        btnReleases.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
-        btnReleases.SetBounds(x + 518, y, 168, 34);
-        btnReleases.Click += delegate { TryOpenHttpUrl("https://github.com/Dauskwn/rx-tools/releases"); };
-        host.Controls.Add(btnReleases);
-        y += 38;
-
-        chkCloseToTray = new CheckBox();
-        chkCloseToTray.Text = "点关闭 (×) 时缩进系统托盘（不退出程序，右键托盘图标可彻底退出）";
-        chkCloseToTray.Font = fSmall;
-        chkCloseToTray.SetBounds(x + 2, y, 520, 24);
-        chkCloseToTray.Checked = closeToTrayOn;
-        chkCloseToTray.CheckedChanged += delegate
-        {
-            if (suppressSettingsSave) return;
-            closeToTrayOn = chkCloseToTray.Checked;
-            UpdateTrayIconVisibility();
-            SaveSettings();
-        };
-        host.Controls.Add(chkCloseToTray);
-        y += 34;
-#else
         var btnMoreSettings = new Button();
         btnMoreSettings.Text = "更多设置…";
         btnMoreSettings.FlatStyle = FlatStyle.Flat;
@@ -418,8 +347,16 @@ public partial class MainForm
         btnMoreSettings.SetBounds(x + 318, y, 128, 34);
         btnMoreSettings.Click += delegate { SwitchNavPage("settings"); };
         host.Controls.Add(btnMoreSettings);
-        y += 42;
+#if !ADMIN_EDITION
+        var btnReleases = new Button();
+        btnReleases.Text = "GitHub 发布页";
+        btnReleases.FlatStyle = FlatStyle.Flat;
+        btnReleases.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
+        btnReleases.SetBounds(x + 456, y, 168, 34);
+        btnReleases.Click += delegate { TryOpenHttpUrl("https://github.com/Dauskwn/rx-tools/releases"); };
+        host.Controls.Add(btnReleases);
 #endif
+        y += 42;
 
         AddAboutText(host, "更新日志", x + 2, y, 120, fSmall, Color.FromArgb(110, 122, 140), 22);
         y += 24;
@@ -669,7 +606,7 @@ public partial class MainForm
     const int MAX_TEXT_BYTES = 4 * 1024 * 1024;
     const int MAX_UPDATE_REDIRECTS = 5;
 
-    static string StreamHttpText(string url, int timeoutMs, string ua, bool useProxy, int maxBytes)
+    static byte[] StreamHttpBytes(string url, int timeoutMs, string ua, bool useProxy, int maxBytes)
     {
         string currentUrl = url;
         for (int hop = 0; hop <= MAX_UPDATE_REDIRECTS; hop++)
@@ -710,26 +647,32 @@ public partial class MainForm
                             throw new IOException("响应文本流超过大小上限");
                         ms.Write(buf, 0, n);
                     }
-                    ms.Position = 0;
-                    using (var sr = new StreamReader(ms, Encoding.UTF8, true))
-                        return sr.ReadToEnd();
+                    return ms.ToArray();
                 }
             }
         }
         throw new InvalidOperationException("HTTP 跳转次数过多");
     }
 
-    internal static string HttpGetTextWithFallback(string url, int timeoutMs, string ua)
+    internal static byte[] HttpGetBytesWithFallback(string url, int timeoutMs, string ua, int maxBytes)
     {
         try
         {
-            return StreamHttpText(url, timeoutMs, ua, true, MAX_TEXT_BYTES);
+            return StreamHttpBytes(url, timeoutMs, ua, true, maxBytes);
         }
         catch (WebException we)
         {
             if (we.Status == WebExceptionStatus.ProtocolError) throw;
-            return StreamHttpText(url, timeoutMs, ua, false, MAX_TEXT_BYTES);
+            return StreamHttpBytes(url, timeoutMs, ua, false, maxBytes);
         }
+    }
+
+    internal static string HttpGetTextWithFallback(string url, int timeoutMs, string ua)
+    {
+        byte[] raw = HttpGetBytesWithFallback(url, timeoutMs, ua, MAX_TEXT_BYTES);
+        using (var ms = new MemoryStream(raw))
+        using (var sr = new StreamReader(ms, Encoding.UTF8, true))
+            return sr.ReadToEnd();
     }
 
     internal static string HttpGetText(string url, int timeoutMs)
@@ -933,16 +876,24 @@ public partial class MainForm
         }
     }
 
+    static string FormatSha256Hex(byte[] hash)
+    {
+        var sb = new StringBuilder(hash.Length * 2);
+        for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+        return sb.ToString();
+    }
+
+    internal static string Sha256Bytes(byte[] data)
+    {
+        using (var sha = new System.Security.Cryptography.SHA256Managed())
+            return FormatSha256Hex(sha.ComputeHash(data ?? new byte[0]));
+    }
+
     internal static string Sha256File(string path)
     {
         using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var sha = new System.Security.Cryptography.SHA256Managed())
-        {
-            byte[] hash = sha.ComputeHash(fs);
-            var sb = new StringBuilder(hash.Length * 2);
-            for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
-            return sb.ToString();
-        }
+            return FormatSha256Hex(sha.ComputeHash(fs));
     }
 
     public static bool CanWriteDir(string dir)
@@ -1455,6 +1406,8 @@ public partial class MainForm
             string fb = JsonField(json, "fallback");
             string notes = JsonField(json, "notes");
             string sha = JsonField(json, "sha256");
+            string srvUrl = JsonField(json, "serversUrl");
+            string srvSha = JsonField(json, "serversSha256");
 #if ADMIN_EDITION
             string dataUrl = JsonField(json, "dataUrl");
             string dataSha = JsonField(json, "dataSha256");
@@ -1481,10 +1434,14 @@ public partial class MainForm
                 updLatestUrl = dl;
                 updLatestFallback = fb;
                 updLatestSha = sha;
+                updLatestServersUrl = srvUrl;
+                updLatestServersSha = srvSha;
 #if ADMIN_EDITION
                 updLatestDataUrl = dataUrl;
                 updLatestDataSha = dataSha;
 #endif
+                if (!string.IsNullOrEmpty(srvUrl))
+                    SyncOnlineServersAsync(srvUrl, srvSha, false);
 
                 if (CompareVersion(ver, APP_VERSION_NUM) > 0)
                 {

@@ -147,7 +147,6 @@ public partial class MainForm
     {
         try
         {
-#if ADMIN_EDITION
             bool wasActive = (activeNavKey == "custom");
             Control old;
             if (navPages.TryGetValue("custom", out old) && old != null)
@@ -157,44 +156,28 @@ public partial class MainForm
                 old.Dispose();
             }
             customPage = BuildCustomPage();
-            RegisterNavPage("custom", "自定义文案", "实战工具", NavIconKind.Bookmark, cTitles.Length, customPage);
+#if ADMIN_EDITION
+            string navGroup = "实战工具";
+#else
+            string navGroup = "文本工具";
+#endif
+            RegisterNavPage("custom", "自定义文案", navGroup, NavIconKind.Bookmark, cTitles.Length, customPage);
             ThemeControlTree(customPage);
             if (wasActive) SwitchNavPage("custom");
             UpdateNavBadges();
-#else
-            if (tabs == null || customPage == null) return;
-            int idx = tabs.TabPages.IndexOf(customPage);
-            if (idx < 0) return;
-            int prevSel = tabs.SelectedIndex;
-            tabs.TabPages.Remove(customPage);
-            ForgetOrigColors(customPage);
-            customPage.Dispose();
-            customPage = BuildCustomPage();
-            tabs.TabPages.Insert(idx, customPage);
-            ThemeControlTree(customPage);
-            if (prevSel >= 0 && prevSel < tabs.TabPages.Count) tabs.SelectedIndex = prevSel;
-#endif
         }
         catch (Exception ex) { Native.Log("rebuild custom page fail: " + ex.Message); }
     }
 
-#if ADMIN_EDITION
     Panel BuildCustomPage()
-#else
-    TabPage BuildCustomPage()
-#endif
     {
         Font ui = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
         Font mono = TrackFont("Consolas", 10f, FontStyle.Regular);
         Font btnBold = TrackFont("Microsoft YaHei UI", 10f, FontStyle.Bold);
         Font cardFont = TrackFont("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
 
-#if ADMIN_EDITION
         var page = new Panel();
         page.Text = "自定义";
-#else
-        var page = new TabPage("自定义");
-#endif
         page.Padding = new Padding(0);
         page.BackColor = Color.White;
 
@@ -216,7 +199,11 @@ public partial class MainForm
         pCards.Controls.Add(bEdit);
 
         var tip = new Label();
+#if ADMIN_EDITION
         tip.Text = "左键单击卡片 = 复制（支持 {target} 联动顶部目标） · 右键可编辑 / 以 ; 串联复制多行连招";
+#else
+        tip.Text = "单击卡片即可复制 · 右键可编辑或删除条目";
+#endif
         tip.ForeColor = Color.DimGray;
         tip.AutoEllipsis = true;
         tip.SetBounds(160, 12, 460, 22);
@@ -542,9 +529,7 @@ public partial class MainForm
                         cTitles = nt; cTexts = nx;
                         SaveCustom();
                         rebuildCards();
-#if ADMIN_EDITION
                         UpdateNavBadges();
-#endif
                         toast.ShowText("已删除条目");
                     };
                     menu.Items.Add(mEdit);
@@ -610,9 +595,7 @@ public partial class MainForm
             list.SelectedIndex = list.Items.Count - 1;
             tTitle.Focus();
             tTitle.SelectAll();
-#if ADMIN_EDITION
             UpdateNavBadges();
-#endif
         };
 
         bDel.Click += delegate
@@ -632,9 +615,7 @@ public partial class MainForm
             rebuildList();
             if (list.Items.Count > 0)
                 list.SelectedIndex = Math.Min(i, list.Items.Count - 1);
-#if ADMIN_EDITION
             UpdateNavBadges();
-#endif
         };
 
         Action<int> move = delegate(int dir)
@@ -702,9 +683,7 @@ public partial class MainForm
             pEdit.Visible = false;
             pCards.Visible = true;
             rebuildCards();
-#if ADMIN_EDITION
             UpdateNavBadges();
-#endif
         };
 
         if (cTitles.Length == 0)

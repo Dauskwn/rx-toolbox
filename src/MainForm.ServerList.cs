@@ -311,15 +311,6 @@ public partial class MainForm
         if (pJoinPanel == null) return;
         int W = pJoinPanel.ClientSize.Width;
         int H = pJoinPanel.ClientSize.Height;
-        try
-        {
-            if (tabs != null && pJoinPanel.Parent != null)
-            {
-                int cap = tabs.DisplayRectangle.Height - pJoinPanel.Top - 6;
-                if (cap > 200 && cap < H) H = cap;
-            }
-        }
-        catch { }
         laidW = W;
         laidH = H;
         if (W < 360) W = 360;
@@ -329,7 +320,12 @@ public partial class MainForm
         if (btnRefreshFav != null)
         {
             btnRefreshFav.SetBounds(bx - 104, 46, 104, 28);
-            bx -= 114;
+            bx -= 112;
+        }
+        if (btnSyncSrv != null)
+        {
+            btnSyncSrv.SetBounds(bx - 82, 46, 82, 28);
+            bx -= 90;
         }
         if (btnUncheckAll != null)
         {
@@ -1273,4 +1269,221 @@ public partial class MainForm
         toast.ShowText("正在刷新 " + idxs.Count + " 个服务器的人数…");
     }
 
+    internal static List<string[]> ParseRemoteServersText(string raw)
+    {
+        var list = new List<string[]>();
+        if (string.IsNullOrEmpty(raw)) return list;
+        string text = raw.Trim().TrimStart('\uFEFF');
+        if (text.Length == 0) return list;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Action<string, string> addPair = delegate(string rawAddr, string rawAlias)
+        {
+            string addr = (rawAddr ?? "").Trim();
+            string alias = (rawAlias ?? "").Replace("|", " ").Replace("\r", "").Replace("\n", "").Replace("\t", " ").Trim();
+            if (addr.Length == 0 || addr.IndexOfAny(new char[] { ' ', '\t', '\r', '\n', '/', '|' }) >= 0) return;
+            int colon = addr.LastIndexOf(':');
+            if (colon <= 0 || colon >= addr.Length - 1) return;
+            string host = addr.Substring(0, colon).Trim();
+            if (host.Length == 0) return;
+            int port;
+            if (!int.TryParse(addr.Substring(colon + 1), out port) || port < 1 || port > 65535) return;
+            if (!seen.Add(addr)) return;
+            list.Add(new string[] { addr, alias });
+        };
+
+        if (text.StartsWith("[", StringComparison.Ordinal) || text.StartsWith("{", StringComparison.Ordinal))
+        {
+            MatchCollection ms = Regex.Matches(text, @"\{[^{}]*\}");
+            for (int i = 0; i < ms.Count; i++)
+            {
+                string obj = ms[i].Value;
+                addPair(JsonField(obj, "addr"), JsonField(obj, "alias"));
+            }
+            return list;
+        }
+
+        string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string ln = lines[i].Trim();
+            if (ln.Length == 0 || ln.StartsWith("#", StringComparison.Ordinal)) continue;
+            int bar = ln.IndexOf('|');
+            if (bar >= 0) addPair(ln.Substring(0, bar), ln.Substring(bar + 1));
+            else addPair(ln, "");
+        }
+        return list;
+    }
+
+    internal static string[] MergeOnlineServers(string[] existing, List<string[]> incoming, out int addedCount)
+    {
+        addedCount = 0;
+        var merged = new List<string>();
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (existing != null)
+        {
+            for (int i = 0; i < existing.Length; i++)
+            {
+                string raw = (existing[i] ?? "").Trim();
+                if (raw.Length == 0) continue;
+                merged.Add(raw);
+                string a = AddrOf(raw);
+                if (a.Length > 0) known.Add(a);
+            }
+        }
+        if (incoming != null)
+        {
+            for (int i = 0; i < incoming.Count; i++)
+            {
+                string[] item = incoming[i];
+                if (item == null || item.Length == 0 || string.IsNullOrEmpty(item[0])) continue;
+                string addr = item[0].Trim();
+                if (!known.Add(addr)) continue;
+                string alias = (item.Length > 1 && !string.IsNullOrEmpty(item[1]))
+                    ? item[1].Replace("|", " ").Trim() : "";
+                merged.Add(alias.Length > 0 ? (addr + "|" + alias) : addr);
+                addedCount++;
+            }
+        }
+        return merged.ToArray();
+    }
+
+    void TriggerManualServerSync()
+    {
+        if (!string.IsNullOrEmpty(updLatestServersUrl))
+        {
+            SyncOnlineServersAsync(updLatestServersUrl, updLatestServersSha, true);
+            return;
+        }
+        if (string.IsNullOrEmpty(updateUrl) || !IsAllowedUpdateUrl(updateUrl))
+        {
+            if (toast != null) toast.ShowText("未配置线上更新地址");
+            return;
+        }
+        SyncOnlineServersAsync("", "", true);
+    }
+
+    void SyncOnlineServersAsync(string srvUrl, string srvSha, bool manual)
+    {
+        if (!string.IsNullOrEmpty(srvUrl) && !IsAllowedUpdateUrl(srvUrl))
+        {
+            if (manual && toast != null) toast.ShowText("线上服务器地址不符合安全策略");
+            return;
+        }
+        if (srvSyncBusy)
+        {
+            if (manual && toast != null) toast.ShowText("正在同步线上列表，请稍候…");
+            return;
+        }
+        srvSyncBusy = true;
+        if (manual && btnSyncSrv != null)
+        {
+            btnSyncSrv.Enabled = false;
+            btnSyncSrv.Text = "同步中…";
+        }
+
+        string initialUrl = srvUrl ?? "";
+        string initialSha = srvSha ?? "";
+        string updUrl = updateUrl;
+
+        var th = new Thread(delegate()
+        {
+            string url = initialUrl;
+            string sha = initialSha;
+            string errMsg = null;
+            bool emptyRemote = false;
+            List<string[]> parsed = null;
+
+            try
+            {
+                if (string.IsNullOrEmpty(url))
+                {
+                    if (string.IsNullOrEmpty(updUrl) || !IsAllowedUpdateUrl(updUrl))
+                        throw new Exception("未配置线上更新地址");
+                    string verJson = HttpGetText(updUrl, 10000);
+                    url = JsonField(verJson, "serversUrl");
+                    sha = JsonField(verJson, "serversSha256");
+                    if (string.IsNullOrEmpty(url)) emptyRemote = true;
+                }
+                if (!emptyRemote)
+                {
+                    if (!IsAllowedUpdateUrl(url))
+                        throw new Exception("线上服务器地址不符合 HTTPS 安全策略");
+                    byte[] rawBytes = HttpGetBytesWithFallback(url, 10000, "RXToolbox/" + APP_VERSION_NUM, 256 * 1024);
+                    if (!string.IsNullOrEmpty(sha))
+                    {
+                        if (sha.Length != 64 || !string.Equals(Sha256Bytes(rawBytes), sha, StringComparison.OrdinalIgnoreCase))
+                            throw new Exception("服务器列表校验不一致");
+                    }
+                    parsed = ParseRemoteServersText(Encoding.UTF8.GetString(rawBytes));
+                }
+            }
+            catch (Exception ex)
+            {
+                errMsg = ex.Message;
+                Native.Log("server sync EX: " + ex.Message);
+            }
+
+            if (isClosing || IsDisposed)
+            {
+                srvSyncBusy = false;
+                return;
+            }
+
+            SafeBeginInvoke(delegate
+            {
+                srvSyncBusy = false;
+                if (btnSyncSrv != null)
+                {
+                    btnSyncSrv.Enabled = true;
+                    btnSyncSrv.Text = "同步线上";
+                }
+                if (!string.IsNullOrEmpty(url))
+                {
+                    updLatestServersUrl = url;
+                    updLatestServersSha = sha ?? "";
+                }
+                else if (emptyRemote)
+                {
+                    updLatestServersUrl = "";
+                    updLatestServersSha = "";
+                }
+                if (errMsg != null)
+                {
+                    if (manual && toast != null) toast.ShowText("同步线上列表失败：" + errMsg);
+                    return;
+                }
+                if (emptyRemote || parsed == null || parsed.Count == 0)
+                {
+                    if (manual && toast != null) toast.ShowText("线上暂未发布服务器列表");
+                    return;
+                }
+
+                int added;
+                string[] next = MergeOnlineServers(favList, parsed, out added);
+                if (added > 0)
+                {
+                    string keepSel = SelectedAddr();
+                    favList = next;
+                    SaveFavs();
+                    FillSrvList(keepSel);
+                    RefreshAllFavs();
+                    UpdateHeaderBar();
+                    Native.Log("server sync: added " + added + " (total " + favList.Length + ")");
+                    if (toast != null)
+                    {
+                        toast.ShowText(manual
+                            ? ("已同步线上列表：新增 " + added + " 个（已有备注已保留）")
+                            : ("已同步线上服务器列表：新增 " + added + " 个"));
+                    }
+                }
+                else if (manual && toast != null)
+                {
+                    toast.ShowText("线上列表中的服务器均已在收藏中（共 " + favList.Length + " 个）");
+                }
+            });
+        });
+        th.IsBackground = true;
+        th.Start();
+    }
 }
