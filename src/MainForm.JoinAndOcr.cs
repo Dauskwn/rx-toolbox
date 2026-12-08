@@ -2336,6 +2336,7 @@ public partial class MainForm
             suppressSettingsSave = true;
             suppressTimerCtrl = true;
             closeToTrayOn = false;
+            customSampleVer = 0;
             overlay.OffsetX = 0;
             overlay.OffsetY = 0;
             activeCrossPresetIdx = 0;
@@ -2595,6 +2596,10 @@ public partial class MainForm
                 {
                     themeMode = iv;
                 }
+                else if (k == "CustomSampleVer" && iv >= 0 && iv <= 1000)
+                {
+                    customSampleVer = iv;
+                }
 #if ADMIN_EDITION
                 else if (k == "DataUpdateMode" && iv >= 0 && iv <= 2)
                 {
@@ -2742,6 +2747,7 @@ public partial class MainForm
             sb.Append("OnlinePickerSort=").Append(onlinePickerSortMode).Append("\r\n");
 #endif
             sb.Append("ThemeMode=").Append(themeMode).Append("\r\n");
+            sb.Append("CustomSampleVer=").Append(customSampleVer).Append("\r\n");
             if (!string.IsNullOrEmpty(updateUrl)) sb.Append("UpdateUrl=").Append(updateUrl).Append("\r\n");
 #if ADMIN_EDITION
             // 版本库地址与密钥也要写回，否则改任何设置都会把它们抹掉

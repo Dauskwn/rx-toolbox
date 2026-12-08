@@ -122,7 +122,7 @@ public partial class MainForm
         BuildPlayerToolNavPages();
 
         customPage = BuildCustomPage();
-        RegisterNavPage("custom", "自定义文案", "文本工具", NavIconKind.Bookmark, cTitles.Length, customPage);
+        RegisterNavPage("custom", "自定义复制", "文本工具", NavIconKind.Bookmark, cTitles.Length, customPage);
 
         settingsPage = BuildSettingsPage();
         RegisterNavPage("settings", "设置", "BOTTOM", NavIconKind.Settings, 0, settingsPage);

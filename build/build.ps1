@@ -53,6 +53,10 @@ if ($isAdmin) {
     if (Test-Path $imgIp) { $args0 += "/resource:$imgIp,guide_ip.png" }
 }
 
+# 自定义页内置静态图样例（管理版与玩家版共用，约 23 KB）
+$imgSampleStatic = Join-Path $root "img\sample_qucusi.jpg"
+if (Test-Path $imgSampleStatic) { $args0 += "/resource:$imgSampleStatic,sample_qucusi.jpg" }
+
 # Windows OCR（0 体积，已移除废弃的 UIAutomation WPF 依赖）
 $winmd = "C:\Windows\System32\WinMetadata"
 $wrGac = "C:\Windows\Microsoft.NET\assembly\GAC_MSIL\System.Runtime.WindowsRuntime\v4.0_4.0.0.0__b77a5c561934e089\System.Runtime.WindowsRuntime.dll"

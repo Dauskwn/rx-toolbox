@@ -414,7 +414,7 @@ public partial class MainForm
         }
 
         customPage = BuildCustomPage();
-        RegisterNavPage("custom", "自定义文案", "实战工具", NavIconKind.Bookmark, cTitles.Length, customPage);
+        RegisterNavPage("custom", "自定义复制", "实战工具", NavIconKind.Bookmark, cTitles.Length, customPage);
 
         BuildAdminToolNavPages();
 
@@ -950,6 +950,11 @@ public partial class MainForm
             int k = favWrapList.Sel;
             if (k < 0 || k >= favViewEntries.Count || favViewEntries[k] == null) return;
             PaletteEntry pe = favViewEntries[k];
+            if (pe.IsCustom)
+            {
+                CopyCustomEntry(pe.Title, pe.Body, false);
+                return;
+            }
             bool ulx = (favSegMode != null && favSegMode.SelectedIndex == 1);
             string cmd = ResolvePaletteCommand(pe, ulx);
             CopyToClipboard(pe.Title, cmd);
@@ -1029,7 +1034,18 @@ public partial class MainForm
     string ResolvePaletteCommand(PaletteEntry entry, bool ulxMode)
     {
         if (entry == null) return "";
-        if (entry.IsCustom) return ApplyCustomTarget(entry.Body, globalTargetName);
+        if (entry.IsCustom)
+        {
+            int ik;
+            string isrc;
+            if (ParseCustomBody(entry.Body, out ik, out isrc))
+            {
+                if (ik == 1)
+                    return (IsGifSource(isrc) ? "[本地GIF] " : "[本地图片] ") + System.IO.Path.GetFileName(isrc);
+                return (IsGifSource(isrc) ? "[GIF直链] " : "[图片直链] ") + isrc;
+            }
+            return ApplyCustomTarget(entry.Body, globalTargetName);
+        }
         string raw = entry.Body;
         if (ulxMode)
         {
@@ -1174,9 +1190,16 @@ public partial class MainForm
                 delegate(PaletteEntry entry, bool ulx) { return ResolvePaletteCommand(entry, ulx); },
                 delegate(PaletteEntry entry, bool ulx)
                 {
-                    string cmd = ResolvePaletteCommand(entry, ulx);
-                    CopyToClipboard(entry.Title, cmd);
-                    RecordRecentCopy(entry.SourceTab, entry.Title);
+                    if (entry != null && entry.IsCustom)
+                    {
+                        CopyCustomEntry(entry.Title, entry.Body, false);
+                    }
+                    else
+                    {
+                        string cmd = ResolvePaletteCommand(entry, ulx);
+                        CopyToClipboard(entry.Title, cmd);
+                        RecordRecentCopy(entry.SourceTab, entry.Title);
+                    }
                     if (fromGlobalHotkey && prevFg != IntPtr.Zero && prevFg != Handle)
                     {
                         try { Native.SetForegroundWindow(prevFg); } catch { }

@@ -1,5 +1,20 @@
 # 更新记录
 
+## 1.9.3（2026-12-08）
+
+### 新增功能与体验优化
+- **「自定义复制」全面升级（原「自定义文案」，双端通用）**：
+  - 新增图片与 GIF 快捷复制卡片（`custom.txt` 无损兼容 `[RXIMG:LOCAL]` / `[RXIMG:URL]` + `[RXMETA:DEL]<token>`）：静态图默认本地保存，点卡片写入静态位图进游戏聊天框 `Ctrl+V` 直发；GIF 动图推荐上传生成直链，在聊天框粘贴直链由游戏渲染动图（[MainForm.Custom.cs](src/MainForm.Custom.cs) / [ModernControls.cs](src/ModernControls.cs)）。
+  - 添加/编辑图片弹窗支持文件选择、剪贴板导入、窗口内直接 **`Ctrl+V` 粘贴**与文件拖入，智能引导横幅与双向防误用确认，并新增右上角 **`?` 工作原理与说明**弹窗；主页新增 `全部 / 文案 / 图片` 筛选、支持页面直接拖入建卡、真 GIF 预览框与右键一键本地/直链互转。
+  - **免费图床智能分流与云端删图退配额**：2 MB 以内走免登录 PICUI；2~10 MB 走绑定在 `rx-tools.pages.dev` 的 Cloudflare R2（`rx-images`），单张上限 10 MB、字节 SHA-256 秒传去重、单 IP 上限 100 MB；首次上传自动保存 32 位 `delToken`，右键或编辑删除时支持 `POST /api/img/delete` 物理销毁 R2 原图、清理边缘缓存并退还对应 IP 与总桶配额（[player_worker.js](build/pages/player_worker.js) / [stats.py](build/stats.py)）。
+  - **内置一次性图片样例**：管理版与玩家版单文件 exe 均嵌入静态图资源，首次启动或老版本更新后首次启动按 `settings.ini` 中的 `CustomSampleVer=1` 一次性写入「唐蛇-直链GIF图样例」（无删除凭证，防误删）与「蛆猝死-本地静态图样例」（`custom-images\sample_qucusi.jpg`），用户手动删除后不再复活（[MainForm.Core.cs](src/MainForm.Core.cs) / [build.ps1](build/build.ps1)）。
+
+### 修复与细节打磨
+- **交互与右键菜单修复**：修复 `CustomPhraseCard` 右键误触发左键复制的问题（[ModernControls.cs](src/ModernControls.cs)）；修复 `Toast` 隐藏时顺带关闭当前右键菜单的问题（[Widgets.cs](src/Widgets.cs)）；为未自定义右键菜单的文本框挂载精简右键菜单（移除原生 `从右到左的阅读顺序` / `Unicode 控制字符` 冗余项，只读文本框仅保留复制/复制全部/全选，[MainForm.Core.cs](src/MainForm.Core.cs)）。
+- **双端验证扩展**：管理版自检增至 **133 项**、玩家版自检增至 **53 项**（覆盖卡片左右键分离、图片/GIF 编码解析、PICUI/R2 协议解析与配额/删除凭证解析、内置样例解包与去重，[MainForm.SelfTest.cs](src/MainForm.SelfTest.cs)）。
+
+---
+
 ## 1.9.2（2026-12-01）
 
 ### 新增功能与体验优化

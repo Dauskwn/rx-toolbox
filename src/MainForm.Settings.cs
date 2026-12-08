@@ -496,7 +496,7 @@ public partial class MainForm
 #else
         Panel cardLogHost = cardUpdHost;
         int logBtnY = 78;
-        string openDirTip = "打开存放配置、收藏与自定义文案的文件夹";
+        string openDirTip = "打开存放配置、收藏与自定义复制的文件夹";
 #endif
 
         btnSettingsViewLog = new Button();

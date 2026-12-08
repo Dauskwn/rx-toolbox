@@ -647,7 +647,7 @@ public partial class MainForm
         {
             return MessageBox.Show(this,
                 "更新到 v" + newVer + "（含数据表更新）？\r\n\r\n" +
-                "将先自动备份旧数据，再更新未修改的官方页签；你在本地编辑过的页签、自定义文案与设置都会保留。",
+                "将先自动备份旧数据，再更新未修改的官方页签；你在本地编辑过的页签、自定义复制与设置都会保留。",
                 "自动更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
         }
 
@@ -1052,7 +1052,7 @@ public partial class MainForm
             dlg.Controls.Add(btnClearOneTab);
 
             var lblBakSec = new Label();
-            lblBakSec.Text = "本地完整备份（保存与读取 .rxbak，涵盖：自定义文案 / 指令修改 / 底表 / 设置 / 收藏夹）";
+            lblBakSec.Text = "本地完整备份（保存与读取 .rxbak，涵盖：自定义复制 / 指令修改 / 底表 / 设置 / 收藏夹）";
             lblBakSec.Font = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
             lblBakSec.ForeColor = Color.FromArgb(26, 58, 104);
             lblBakSec.SetBounds(14, 318, 752, 22);
@@ -1184,7 +1184,7 @@ public partial class MainForm
                             continue;
                         backupPaths.Add(files[i]);
                         var tags = new List<string>();
-                        if (bKeys.Contains("custom.txt")) tags.Add("自定义文案");
+                        if (bKeys.Contains("custom.txt")) tags.Add("自定义复制");
                         if (bKeys.Contains("data-custom.txt")) tags.Add("指令修改");
                         if (bKeys.Contains("phrases.json")) tags.Add("底表");
                         if (bKeys.Contains("settings.ini")) tags.Add("设置");
