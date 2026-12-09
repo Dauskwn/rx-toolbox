@@ -610,7 +610,7 @@ public partial class MainForm
         if (lblToolPageTip != null)
         {
             if (targetPage == joinNavPage)
-                lblToolPageTip.Text = "查看服务器人数、地图与延迟 · 支持自动挤服与进服自动停";
+                lblToolPageTip.Text = "实时查看人数与回合 · 推荐「自动进服」后台蹲位（防 30s 冷却）";
             else if (targetPage == crossNavPage)
                 lblToolPageTip.Text = "自定义屏幕准星样式、颜色、偏移与透明图片";
             else if (targetPage == timerNavPage)
@@ -1268,14 +1268,30 @@ public partial class MainForm
         {
             if (autoOn)
             {
-                pJoin.Text = typingOn ? "挤服：粘贴连接中" : "挤服：回车连点中";
-                pJoin.DotColor = ThemePalette.Danger;
+                if (slotWatchOn)
+                {
+                    bool inCd = (slotWatchCooldownUntilTicks > 0);
+                    pJoin.Text = inCd ? "自动进服：冷却保护" : "自动进服：蹲位中";
+                    pJoin.DotColor = inCd ? ThemePalette.Warning : ThemePalette.Accent;
+                }
+                else
+                {
+                    pJoin.Text = typingOn ? "古法挤服：发送中" : "古法挤服：回车中";
+                    pJoin.DotColor = ThemePalette.Danger;
+                }
             }
             else
             {
                 int m = JoinModeIdx;
-                string mn = (m == 0) ? "手动档" : (m == 2 ? "收藏轮询" : "单一IP");
-                pJoin.Text = "挤服：" + mn + " · " + IntervalMs + "ms";
+                if (m == 3)
+                {
+                    pJoin.Text = "自动进服：" + (slotHasVip == 1 ? "有VIP" : "无VIP");
+                }
+                else
+                {
+                    string mn = (m == 0) ? "连按回车" : (m == 2 ? "多服轮询" : "单一IP");
+                    pJoin.Text = "古法挤服：" + mn;
+                }
                 pJoin.DotColor = ThemePalette.TextMuted;
             }
         }

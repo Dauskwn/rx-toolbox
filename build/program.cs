@@ -18,11 +18,11 @@ using System.Windows.Forms;
 #endif
 [assembly: AssemblyCompany("RXToolbox")]
 #if ADMIN_EDITION
-[assembly: AssemblyVersion("1.9.3.0")]
-[assembly: AssemblyFileVersion("1.9.3.0")]
+[assembly: AssemblyVersion("1.9.4.0")]
+[assembly: AssemblyFileVersion("1.9.4.0")]
 #else
-[assembly: AssemblyVersion("1.8.2.0")]
-[assembly: AssemblyFileVersion("1.8.2.0")]
+[assembly: AssemblyVersion("1.8.3.0")]
+[assembly: AssemblyFileVersion("1.8.3.0")]
 #endif
 
 static class Program
@@ -311,6 +311,7 @@ static class Program
             }
             else
             {
+                Native.Log("data: 警告 - 未获取到 version.json 的 dataSha256，降级为无哈希校验下载 " + dataUrl);
                 string raw = MainForm.HttpGetTextWithFallback(dataUrl, 8000, "RXToolbox-FirstRun");
                 if (string.IsNullOrEmpty(raw) || MainForm.Data.ParseTables(raw) == null) return false;
                 File.WriteAllText(tmp, raw, new System.Text.UTF8Encoding(false));

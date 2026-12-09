@@ -181,7 +181,8 @@ public partial class MainForm
                 string line = lines[i];
                 int eq = line.IndexOf('=');
                 string sk = eq > 0 ? line.Substring(0, eq).Trim() : "";
-                if (sk == "HubKey" || sk == "HubKeyEnc")
+                if (string.Equals(sk, "HubKey", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(sk, "HubKeyEnc", StringComparison.OrdinalIgnoreCase))
                 {
                     changed = true;
                     continue;
@@ -190,6 +191,82 @@ public partial class MainForm
             }
             if (!changed) return raw;
             return new UTF8Encoding(false).GetBytes(string.Join("\r\n", kept.ToArray()));
+        }
+        catch { return raw; }
+    }
+
+    internal static byte[] SanitizeRestoredSettingsBytes(byte[] raw)
+    {
+        if (raw == null || raw.Length == 0) return raw;
+        try
+        {
+            string text = Encoding.UTF8.GetString(raw);
+            string[] lines = text.Replace("\r\n", "\n").Split('\n');
+            var kept = new List<string>(lines.Length);
+            bool changed = false;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                int eq = line.IndexOf('=');
+                string sk = eq > 0 ? line.Substring(0, eq).Trim() : "";
+                if (string.Equals(sk, "UpdateUrl", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(sk, "HubUrl", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(sk, "HubKey", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(sk, "HubKeyEnc", StringComparison.OrdinalIgnoreCase))
+                {
+                    changed = true;
+                    continue;
+                }
+                kept.Add(line);
+            }
+            if (!changed) return raw;
+            return new UTF8Encoding(false).GetBytes(string.Join("\r\n", kept.ToArray()));
+        }
+        catch { return raw; }
+    }
+
+    internal static byte[] RedactDeleteTokensFromCustomBytes(byte[] raw)
+    {
+        if (raw == null || raw.Length == 0) return raw;
+        try
+        {
+            string text = Encoding.UTF8.GetString(raw);
+            if (text.IndexOf(CUSTOM_IMG_DEL_META_PREFIX, StringComparison.Ordinal) < 0) return raw;
+
+            string[] recs = text.Split('\u0002');
+            var sb = new StringBuilder(text.Length);
+            bool changed = false;
+            for (int i = 0; i < recs.Length; i++)
+            {
+                string rec = recs[i];
+                if (rec.Length == 0) continue;
+                int p = rec.IndexOf('\u0001');
+                if (p < 0)
+                {
+                    sb.Append(rec).Append('\u0002');
+                    continue;
+                }
+                string title = rec.Substring(0, p);
+                string body = rec.Substring(p + 1);
+                if (body.IndexOf(CUSTOM_IMG_DEL_META_PREFIX, StringComparison.Ordinal) >= 0)
+                {
+                    string[] blines = body.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                    var kept = new List<string>(blines.Length);
+                    for (int li = 0; li < blines.Length; li++)
+                    {
+                        if (blines[li].Trim().StartsWith(CUSTOM_IMG_DEL_META_PREFIX, StringComparison.Ordinal))
+                        {
+                            changed = true;
+                            continue;
+                        }
+                        kept.Add(blines[li]);
+                    }
+                    body = string.Join("\n", kept.ToArray());
+                }
+                sb.Append(title).Append('\u0001').Append(body).Append('\u0002');
+            }
+            if (!changed) return raw;
+            return new UTF8Encoding(false).GetBytes(sb.ToString());
         }
         catch { return raw; }
     }
@@ -229,6 +306,7 @@ public partial class MainForm
                 {
                     byte[] rawBytes = File.ReadAllBytes(src);
                     if (fn == "settings.ini") rawBytes = RedactHubKeyFromSettings(rawBytes);
+                    else if (fn == "custom.txt") rawBytes = RedactDeleteTokensFromCustomBytes(rawBytes);
                     writeEntry(fn, rawBytes);
                 }
             }
@@ -423,7 +501,8 @@ public partial class MainForm
 
             if (restoreSettings && files.ContainsKey("settings.ini"))
             {
-                string settingsContent = Encoding.UTF8.GetString(files["settings.ini"]);
+                byte[] sanitizedSettings = SanitizeRestoredSettingsBytes(files["settings.ini"]);
+                string settingsContent = Encoding.UTF8.GetString(sanitizedSettings);
                 if (restoreCrossImg && files.ContainsKey("crosshair.png.b64"))
                 {
                     string targetImg = Path.Combine(dataDir, "crosshair.png");
@@ -445,7 +524,7 @@ public partial class MainForm
                 }
                 else
                 {
-                    if (!AtomicWriteBytes(Path.Combine(dataDir, "settings.ini"), files["settings.ini"]))
+                    if (!AtomicWriteBytes(Path.Combine(dataDir, "settings.ini"), sanitizedSettings))
                         throw new Exception("写入 settings.ini 失败");
                 }
             }

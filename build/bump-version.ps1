@@ -24,10 +24,10 @@ $c = [IO.File]::ReadAllText($core, [Text.Encoding]::UTF8)
 if ($c -match '(?s)APP_VERSION\s*=\s*"V[\d\.]+"[^\r\n]*\r?\n#else') {
     if ($isAdmin) {
         $new = [regex]::Replace($c, '(?s)(#if ADMIN_EDITION\s*\r?\n\s*public const string APP_VERSION\s*=\s*"V)[\d\.]+(")', '${1}' + $ver3 + '${2}')
-        $new = [regex]::Replace($new, '(?s)(#if ADMIN_EDITION.*?APP_VERSION_NUM\s*=\s*")[\d\.]+(")', '${1}' + $ver3 + '${2}')
+        $new = [regex]::Replace($new, '(?s)(#if ADMIN_EDITION\s*\r?\n(?:(?!#endif)[^\r\n]*\r?\n)*?\s*public const string APP_VERSION_NUM\s*=\s*")[\d\.]+(")', '${1}' + $ver3 + '${2}')
     } else {
         $new = [regex]::Replace($c, '(?s)(APP_VERSION\s*=\s*"V[\d\.]+"\s*;\s*\r?\n#else\s*\r?\n\s*public const string APP_VERSION\s*=\s*"V)[\d\.]+(")', '${1}' + $ver3 + '${2}')
-        $new = [regex]::Replace($new, '(?s)(#else\b[^\r\n]*\r?\n(?:[^\r\n]*\r?\n)*?\s*public const string APP_VERSION_NUM\s*=\s*")[\d\.]+(")', '${1}' + $ver3 + '${2}')
+        $new = [regex]::Replace($new, '(?s)(APP_VERSION_NUM\s*=\s*"[\d\.]+"\s*;\s*\r?\n#else\s*\r?\n(?:(?!#endif)[^\r\n]*\r?\n)*?\s*public const string APP_VERSION_NUM\s*=\s*")[\d\.]+(")', '${1}' + $ver3 + '${2}')
     }
 } else {
     $new = [regex]::Replace($c, 'APP_VERSION\s*=\s*"V[\d\.]+"', 'APP_VERSION = "V' + $ver3 + '"')

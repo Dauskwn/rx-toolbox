@@ -28,10 +28,34 @@ public partial class MainForm
         return b.TrimEnd('/');
     }
 
+    static string ReadResponseTextBounded(HttpWebResponse resp, int maxBytes)
+    {
+        if (resp == null) return "";
+        if (resp.ContentLength > maxBytes)
+            throw new IOException("服务器响应体积超过上限");
+        using (var st = resp.GetResponseStream())
+        using (var ms = new MemoryStream())
+        {
+            if (st == null) return "";
+            byte[] buf = new byte[16384];
+            int total = 0;
+            int n;
+            while ((n = st.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += n;
+                if (total > maxBytes)
+                    throw new IOException("服务器响应体积超过上限");
+                ms.Write(buf, 0, n);
+            }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+    }
+
     string HubRequestOnce(string url, string method, byte[] postBytes, bool useProxy)
     {
         var req = CreateHttpRequest(url, 20000, "RXToolbox/" + APP_VERSION_NUM, useProxy);
         req.Method = method;
+        req.AllowAutoRedirect = false;
         req.Headers["X-Key"] = hubKey ?? "";
         if (postBytes != null)
         {
@@ -40,8 +64,7 @@ public partial class MainForm
             using (var st = req.GetRequestStream()) st.Write(postBytes, 0, postBytes.Length);
         }
         using (var resp = (HttpWebResponse)req.GetResponse())
-        using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-            return sr.ReadToEnd();
+            return ReadResponseTextBounded(resp, 4 * 1024 * 1024);
     }
 
     string HubCall(string path, string method, string body)
@@ -65,8 +88,7 @@ public partial class MainForm
                 string errBody = "";
                 try
                 {
-                    using (var sr = new StreamReader(we.Response.GetResponseStream(), Encoding.UTF8))
-                        errBody = sr.ReadToEnd();
+                    errBody = ReadResponseTextBounded((HttpWebResponse)we.Response, 64 * 1024);
                 }
                 catch { }
                 string srvErr = JsonField(errBody, "error");
@@ -86,8 +108,7 @@ public partial class MainForm
                     string errBody = "";
                     try
                     {
-                        using (var sr = new StreamReader(we2.Response.GetResponseStream(), Encoding.UTF8))
-                            errBody = sr.ReadToEnd();
+                        errBody = ReadResponseTextBounded((HttpWebResponse)we2.Response, 64 * 1024);
                     }
                     catch { }
                     string srvErr = JsonField(errBody, "error");
@@ -349,10 +370,31 @@ public partial class MainForm
                     DevSetStatus("下载失败：" + HubErrorText(ex));
                     return;
                 }
-                string data = JsonField(resp, "data");
+                string data = "";
+                string metaSha = "";
+                try
+                {
+                    var rootObj = MiniJson.Parse(resp) as Dictionary<string, object>;
+                    if (rootObj != null)
+                    {
+                        data = HubStr(rootObj, "data");
+                        object metaObj;
+                        if (rootObj.TryGetValue("meta", out metaObj))
+                        {
+                            var metaDict = metaObj as Dictionary<string, object>;
+                            if (metaDict != null) metaSha = HubStr(metaDict, "sha").Trim();
+                        }
+                    }
+                }
+                catch { data = ""; }
                 if (string.IsNullOrEmpty(data))
                 {
                     DevSetStatus("无法获取该版本数据：" + resp);
+                    return;
+                }
+                if (metaSha.Length == 64 && !string.Equals(Sha256Text(data), metaSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    DevSetStatus("下载数据 SHA-256 校验失败，已中止应用。");
                     return;
                 }
                 string meta;

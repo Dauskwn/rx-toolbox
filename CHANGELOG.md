@@ -1,5 +1,22 @@
 # 更新记录
 
+## 1.9.4（2026-12-10）
+
+### 挤服核心重构与体验升级
+- **「自动进服（默认）」防 30 秒冷却模式（双端通用）**：
+  - 将主分段重构为 **「自动进服」** 与 **「古法挤服」**（原连按回车 / 单一 IP / 多服轮询整合归入「古法挤服」并补充冷却提醒）。
+  - 「自动进服」支持配置 **`账号`**（默认 `有 VIP（有空位即进）` ≥1 空位；`无 VIP（避开8预留位）` 固定需 >8 空位）、**`检测频率`**（1/2/3 秒）与 **`触发进服后`**（`停止` / `失败后重试`），设置自动保存至 `settings.ini`；满员期间仅查 A2S 人数、零发包不触发 30 秒冷却，空位达标走 `steam://rungame/4000/.../+connect` 后台直连（[MainForm.JoinAndOcr.cs](src/MainForm.JoinAndOcr.cs) / [MainForm.Core.cs](src/MainForm.Core.cs)）。
+  - 选择「失败后重试」时**内置强制开启后台识屏防误踢**（隐藏冗余「进服后自动停」勾选框，仅「古法挤服」保留）：冷却期间每 2 秒后台以 `PrintWindow(PW_RENDERFULLCONTENT)` 抓帧检查游戏画面（GMod 可放后台但建议不要最小化），识别到加载即停、确认未进服则 35 秒冷却后继续自动蹲位（[Native.cs](src/Native.cs) / [MainForm.JoinAndOcr.cs](src/MainForm.JoinAndOcr.cs)）。
+- **服务器列表新增「回合」列与边缘缓存中转（双端通用）**：
+  - 列表由 6 列扩充为 7 列（在 `地图` 与 `延迟` 间新增 **`回合`** 列并支持表头点击排序，同步调整 150% DPI 自适配列宽并加宽 `地址` 列避免端口号截断）。
+  - 在 `rx-tools.pages.dev` 侧新增公开只读边缘缓存路由 `GET /api/server-status`（15 秒 `caches.default` + Isolate 内存单飞，零 KV 写入开销、按需触发零闲置负担）；客户端仅在「挤服助手」可见时拉取、并与 A2S 轮询解耦，支持本地每秒自减、20+ 分钟长倒计时与中转异常时降频（30s）自动直连源站兜底（[player_worker.js](build/pages/player_worker.js) / [MainForm.ServerList.cs](src/MainForm.ServerList.cs)）。
+
+### 安全性全量审计加固
+- **更新信任链、数据保护与图床安全**：严格收敛自更新及重定向 HTTPS 域名白名单并在自更新拉起前增加二次 SHA256 复核；还原备份强剥离敏感配置键、`.rxbak` 导出自动剔除云端删除凭证；强化 `custom-images\` 路径穿越/UNC 拦截及远程图重定向 SSRF 校验；全面替换共享无正则 `MiniJson` 并加固服务端 `_worker.js` / `player_worker.js` / `rx-hub.mjs` 恒定时间比对与防错信息泄露（[MainForm.About.cs](src/MainForm.About.cs) / [MainForm.DataBackup.cs](src/MainForm.DataBackup.cs) / [MainForm.Custom.cs](src/MainForm.Custom.cs) / [MiniJson.cs](src/MiniJson.cs)）。
+- **双端验证扩展**：管理版自检增至 **140 项**、玩家版自检增至 **59 项**（[MainForm.SelfTest.cs](src/MainForm.SelfTest.cs)）。
+
+---
+
 ## 1.9.3（2026-12-08）
 
 ### 新增功能与体验优化
