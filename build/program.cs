@@ -7,27 +7,15 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
-#if ADMIN_EDITION
 [assembly: AssemblyTitle("RX 工具箱（管理版）")]
 [assembly: AssemblyProduct("RX 工具箱（管理版）")]
 [assembly: AssemblyDescription("GMod 服务器指令速查与辅助工具（管理版）")]
-#else
-[assembly: AssemblyTitle("RX 工具箱")]
-[assembly: AssemblyProduct("RX 工具箱")]
-[assembly: AssemblyDescription("GMod 挤服助手 + 屏幕准星 + 对局倒计时 + 自定义常用文本")]
-#endif
 [assembly: AssemblyCompany("RXToolbox")]
-#if ADMIN_EDITION
-[assembly: AssemblyVersion("1.9.4.0")]
-[assembly: AssemblyFileVersion("1.9.4.0")]
-#else
-[assembly: AssemblyVersion("1.8.3.0")]
-[assembly: AssemblyFileVersion("1.8.3.0")]
-#endif
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 static class Program
 {
-    public const string TARGET_EXE_NAME = "Rx工具箱.exe";
     static bool g_dev;      // --dev 启动：多实例 + 标题带 DEV
     static bool g_afterUpdate;
     static string g_migratedFrom = "";
@@ -38,11 +26,7 @@ static class Program
     public static bool IsOtherEditionRunning()
     {
         string otherMutex =
-#if ADMIN_EDITION
             @"Local\RXToolbox_SingleInstance_Mutex";
-#else
-            @"Local\RXToolbox_SingleInstance_Mutex_Admin";
-#endif
         try
         {
             using (Mutex.OpenExisting(otherMutex))
@@ -117,9 +101,9 @@ static class Program
             if (!ShouldMigrateLegacyExeName(oldName)) return false;
 
             string dir = Path.GetDirectoryName(exePath);
-            if (string.IsNullOrEmpty(dir) || !MainForm.CanWriteDir(dir)) return false;
+            if (string.IsNullOrEmpty(dir) || !AppPaths.CanWriteDir(dir)) return false;
 
-            string targetExe = Path.Combine(dir, TARGET_EXE_NAME);
+            string targetExe = Path.Combine(dir, AppInfo.TARGET_EXE_NAME);
             if (string.Equals(exePath, targetExe, StringComparison.OrdinalIgnoreCase)) return false;
 
             MainForm.CleanupUpdateArtifacts(exePath, "", false);
@@ -197,9 +181,7 @@ static class Program
 
         bool createdNew;
         string mutexName = @"Local\RXToolbox_SingleInstance_Mutex";
-#if ADMIN_EDITION
         mutexName += "_Admin";
-#endif
         // 开发用：--dev 或 RX_MULTI=1 可以让多个实例并存（正式版开着也能测 DEV 版）
         bool isDev = Environment.GetEnvironmentVariable("RX_MULTI") == "1";
         foreach (string a in args)
@@ -225,7 +207,6 @@ static class Program
                 }
                 return;
             }
-#if ADMIN_EDITION
             if (!isDev && string.IsNullOrEmpty(g_migratedFrom) && Environment.GetEnvironmentVariable("RX_DUMP_UI") != "1")
             {
                 if (TryMigrateLegacyExeName(selfPid))
@@ -238,7 +219,6 @@ static class Program
                     return;
                 }
             }
-#endif
             try
             {
                 RunApp(afterUpdatePid > 0);
@@ -254,7 +234,6 @@ static class Program
         }
     }
 
-#if ADMIN_EDITION
     static string ReadConfiguredUpdateUrl(string dataDir)
     {
         try
@@ -273,7 +252,7 @@ static class Program
             }
         }
         catch { }
-        return MainForm.UPDATE_URL_DEFAULT;
+        return AppInfo.UPDATE_URL_DEFAULT;
     }
 
     // 数据文件的地址：优先用 settings.ini 里 UpdateUrl 同目录的 phrases.json（仅接受 https://）
@@ -296,8 +275,8 @@ static class Program
             try
             {
                 string verJson = MainForm.HttpGetText(ReadConfiguredUpdateUrl(dataDir), 6000);
-                string du = MainForm.JsonField(verJson, "dataUrl");
-                string dsha = MainForm.JsonField(verJson, "dataSha256");
+                string du = MiniJson.JsonField(verJson, "dataUrl");
+                string dsha = MiniJson.JsonField(verJson, "dataSha256");
                 if (MainForm.IsAllowedUpdateUrl(du)) dataUrl = du;
                 if (!string.IsNullOrEmpty(dsha) && dsha.Length == 64) expectedSha = dsha;
             }
@@ -342,7 +321,6 @@ static class Program
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
         }
     }
-#endif
 
     static void RunApp(bool afterUpdate)
     {
@@ -365,40 +343,17 @@ static class Program
         };
 
         string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-        string dataDir = exeDir;
-
-        // 程序目录不可写（例如装在 Program Files）时回退到 %LOCALAPPDATA%
-        try
-        {
-            string probe = Path.Combine(exeDir, ".wtest_" + Guid.NewGuid().ToString("N"));
-            File.WriteAllText(probe, "x");
-            File.Delete(probe);
-        }
-        catch
-        {
-            dataDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "RXToolbox");
-            try { Directory.CreateDirectory(dataDir); } catch { }
-        }
-
+        string dataDir = AppPaths.ResolveDataDirectory(exeDir);
         Native.LogPath = Path.Combine(dataDir, "rx.log");
-#if ADMIN_EDITION
         string phrases = Path.Combine(dataDir, "phrases.json");
-#endif
         // 升级重启后（afterUpdate=true）先保留 .old 到窗体 OnShown 成功后再清理，确保构造崩溃还能回滚
         if (!afterUpdate)
         {
-#if ADMIN_EDITION
             MainForm.CleanupUpdateArtifacts(Application.ExecutablePath, phrases, false);
             if (!string.Equals(dataDir, exeDir, StringComparison.OrdinalIgnoreCase))
                 MainForm.CleanupUpdateArtifacts(Application.ExecutablePath, Path.Combine(exeDir, "phrases.json"), false);
-#else
-            MainForm.CleanupUpdateArtifacts(Application.ExecutablePath, "", false);
-#endif
         }
 
-#if ADMIN_EDITION
         // 数据从 phrases.json 读（不再编进 exe）：先找数据目录，再退回 exe 目录
         if (!MainForm.Data.Load(phrases) && !string.Equals(dataDir, exeDir, StringComparison.OrdinalIgnoreCase))
             MainForm.Data.Load(Path.Combine(exeDir, "phrases.json"));
@@ -412,19 +367,16 @@ static class Program
             Native.Log("data: 仍然没有数据（界面会是空表，可重新下载完整压缩包）");
         else
             Native.Log("data: " + MainForm.Data.SourcePath);
-#endif
 
         var titles = new List<string>();
         var lists = new List<string[]>();
 
-#if ADMIN_EDITION
         titles.Add("指令表"); lists.Add(MainForm.Data.Command);
         titles.Add("技能表"); lists.Add(MainForm.Data.Ability);
         titles.Add("物品表"); lists.Add(MainForm.Data.Weapon);
         titles.Add("模型表"); lists.Add(MainForm.Data.Model);
         titles.Add("角色表"); lists.Add(MainForm.Data.Job);
         titles.Add("SCP角色"); lists.Add(MainForm.Data.Scp);
-#endif
 
         string icoPath = Path.Combine(exeDir, "rx.ico");
         try
@@ -445,14 +397,11 @@ static class Program
                 {
                     try
                     {
-#if ADMIN_EDITION
                         MainForm.RollbackSelfUpdateFiles(exePath, oldExe, exePath + ".upd",
                             phrases, phrases + ".old", phrases + ".upd");
-#else
-                        MainForm.RollbackSelfUpdateFiles(exePath, oldExe, exePath + ".upd", "", "", "");
-#endif
                         var psi = new System.Diagnostics.ProcessStartInfo();
                         psi.FileName = exePath;
+                        psi.Arguments = "--after-update " + System.Diagnostics.Process.GetCurrentProcess().Id + (IsDev ? " --dev" : "");
                         psi.WorkingDirectory = Path.GetDirectoryName(exePath);
                         psi.UseShellExecute = false;
                         using (var p = System.Diagnostics.Process.Start(psi)) { }
@@ -468,7 +417,7 @@ static class Program
             return;
         }
 
-        form.Text = "RX 工具箱 " + MainForm.APP_VERSION + MainForm.APP_EDITION_SUFFIX + (g_dev ? " · DEV" : "");
+        form.Text = "RX 工具箱 " + AppInfo.APP_VERSION + AppInfo.APP_EDITION_SUFFIX + (g_dev ? " · DEV" : "");
 
         Application.Run(form);
     }

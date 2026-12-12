@@ -18,6 +18,10 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
+    string[] dataTabLabels = new string[0];
+    List<string>[] dataTabLists = new List<string>[0];
+    string[][] dataTabBase = new string[0][];   // 内置原始数据，恢复内置时可免重启回滚
+
     static string EscapeItem(string s)
     {
         if (string.IsNullOrEmpty(s)) return "";
@@ -47,7 +51,7 @@ public partial class MainForm
         return sb.ToString();
     }
 
-    void SaveDataOverrides()
+    bool SaveDataOverrides()
     {
         try
         {
@@ -63,9 +67,9 @@ public partial class MainForm
                 for (int k = 0; k < list.Count; k++)
                     sb.Append(EscapeItem(list[k])).Append("\r\n");
             }
-            AtomicWriteText(dataOverridePath, any ? sb.ToString() : "");
+            return TextFile.AtomicWriteText(paths.Overrides, any ? sb.ToString() : "");
         }
-        catch (Exception ex) { Native.Log("save data override fail: " + ex.Message); }
+        catch (Exception ex) { Native.Log("save data override fail: " + ex.Message); return false; }
     }
 
     static string ItemDisplay(string raw)
@@ -178,11 +182,11 @@ public partial class MainForm
 
             if (dlg.ShowDialog(this) != DialogResult.OK) return false;
 
-            string t = CleanCtrl(bTitle.Text ?? "", true).Trim();
-            string b = CleanCtrl(bBody.Text ?? "", false).Trim();
-            string a = CleanCtrl(bAlt.Text ?? "", false).Trim();
-            string u = CleanCtrl(bUlx.Text ?? "", false).Trim();
-            string n = CleanCtrl(bNote.Text ?? "", false).Replace("\r", " ").Replace("\n", " ").Trim();
+            string t = TextFile.CleanCtrl(bTitle.Text ?? "", true).Trim();
+            string b = TextFile.CleanCtrl(bBody.Text ?? "", false).Trim();
+            string a = TextFile.CleanCtrl(bAlt.Text ?? "", false).Trim();
+            string u = TextFile.CleanCtrl(bUlx.Text ?? "", false).Trim();
+            string n = TextFile.CleanCtrl(bNote.Text ?? "", false).Replace("\r", " ").Replace("\n", " ").Trim();
             if (t.Length == 0 && b.Length == 0) return false;
 
             raw = DevJoinItem(t, b, a, u, n);
@@ -690,7 +694,8 @@ public partial class MainForm
 
         var box = new TextBox();
         box.Font = TrackFont("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
-        box.HandleCreated += delegate { try { Native.SetCueBanner(box.Handle, "筛选本页关键词（空格多词，Esc 清空）"); } catch { } };
+        box.Name = "tableFilter";
+        box.HandleCreated += delegate { try { Native.SetCueBanner(box.Handle, "筛选当前表  Ctrl+F"); } catch { } };
         toolStrip.Controls.Add(box);
 
         var btnClearSearch = new Button();
@@ -718,7 +723,7 @@ public partial class MainForm
         btnEditItems.Click += delegate { EditDataTab(idxForEdit); };
         toolStrip.Controls.Add(btnEditItems);
 
-        var btnToggleFold = new Button();
+        var btnToggleFold = new ToolActionButton();
         btnToggleFold.Text = "全部展开";
         btnToggleFold.FlatStyle = FlatStyle.Flat;
         btnToggleFold.FlatAppearance.BorderColor = Color.Silver;
@@ -727,7 +732,7 @@ public partial class MainForm
         btnToggleFold.Enabled = false;
         toolStrip.Controls.Add(btnToggleFold);
 
-        var btnCats = new Button();
+        var btnCats = new ToolActionButton();
         btnCats.Text = "分类 ▾";
         btnCats.FlatStyle = FlatStyle.Flat;
         btnCats.FlatAppearance.BorderColor = Color.Silver;
@@ -735,6 +740,9 @@ public partial class MainForm
         btnCats.BackColor = Color.FromArgb(232, 240, 252);
         btnCats.Enabled = false;
         toolStrip.Controls.Add(btnCats);
+
+        Control gallery = label == "模型表" ? CreateGalleryActions(page) : null;
+        if (gallery != null) toolStrip.Controls.Add(gallery);
 
         Action layoutStrip = delegate
         {
@@ -744,6 +752,7 @@ public partial class MainForm
             btnCats.SetBounds(rx - 68, 9, 68, 28); rx -= 74;
             btnToggleFold.SetBounds(rx - 78, 9, 78, 28); rx -= 84;
             btnEditItems.SetBounds(rx - 78, 9, 78, 28); rx -= 86;
+            if (gallery != null) { gallery.SetBounds(rx - 162, 9, 162, 28); rx -= 170; }
 
             int lx = (segMode != null) ? (segMode.Right + 10) : 10;
             int avail = rx - lx;
@@ -757,7 +766,7 @@ public partial class MainForm
 
         // ---------- 2. 底部 44px 紧凑命令预览抽屉（支持一键展开多行与快捷复制） ----------
         bool previewExpanded = false;
-        const string EmptyPreviewHint = "💡 单击任意条目即复制并在此显示完整命令 · 点行首 ★ 可收藏 · Alt+K 跨全库瞬搜";
+        const string EmptyPreviewHint = "单击条目复制指令 · 点击星标收藏 · Ctrl+F 筛选当前表";
 
         var previewBar = new Panel();
         previewBar.Dock = DockStyle.Bottom;
@@ -790,7 +799,7 @@ public partial class MainForm
         prevMenu.Items.Add(miSelAll);
         preview.ContextMenuStrip = prevMenu;
 
-        var btnPrevCopy = new Button();
+        var btnPrevCopy = new ToolActionButton { Enabled = false };
         btnPrevCopy.Text = "复制";
         btnPrevCopy.BackColor = Color.FromArgb(232, 240, 252);
         btnPrevCopy.ForeColor = Color.FromArgb(24, 64, 128);
@@ -798,7 +807,7 @@ public partial class MainForm
         btnPrevCopy.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
         previewBar.Controls.Add(btnPrevCopy);
 
-        var btnPrevExpand = new Button();
+        var btnPrevExpand = new ToolActionButton { Enabled = false };
         btnPrevExpand.Text = "展开";
         btnPrevExpand.FlatStyle = FlatStyle.Flat;
         btnPrevExpand.FlatAppearance.BorderColor = Color.Silver;
@@ -842,7 +851,7 @@ public partial class MainForm
         string[] vNotes = new string[0];
         bool[] vHeads = new bool[0];
 
-        Func<int, string> cmdOf = delegate(int i)
+        Func<int, string> rawCommand = delegate(int i)
         {
             string raw = bodies[i];
             if (mode == 1 && !string.IsNullOrEmpty(alts[i])) raw = alts[i];
@@ -852,14 +861,34 @@ public partial class MainForm
                 else if (ulxAuto && raw.Length > 1 && raw[0] == '!')
                     raw = "ulx " + UlxName(raw.Substring(1));
             }
-            return ApplyTargetName(raw, globalTargetName);
+            return raw;
+        };
+
+        var copied = new System.Windows.Forms.Timer { Interval = 1200 };
+        page.Disposed += delegate { copied.Dispose(); };
+        Action clearFeedback = delegate { copied.Stop(); btnPrevCopy.Text = "复制"; };
+        copied.Tick += delegate { clearFeedback(); };
+        Action<int> copyRow = delegate(int k)
+        {
+            if (k < 0 || k >= shownN || vHeads[k]) return;
+            string source = rawCommand(shown[k]);
+            string target = string.IsNullOrEmpty(globalTargetName) ? "自己" : globalTargetName;
+            string caption = source.IndexOf('^') < 0 ? vLabels[k] : "目标：" + target + " · " + vLabels[k];
+            clearFeedback();
+            if (!CopyToClipboard(caption, vValues[k])) return;
+            RecordRecentCopy(label, vLabels[k]);
+            btnPrevCopy.Text = "已复制";
+            copied.Start();
         };
 
         Action<string> setPreviewContent = delegate(string content)
         {
+            clearFeedback();
+            btnPrevCopy.Enabled = !string.IsNullOrEmpty(content);
+            btnPrevExpand.Enabled = btnPrevCopy.Enabled || previewExpanded;
             if (string.IsNullOrEmpty(content))
             {
-                preview.ForeColor = IsDark ? Color.FromArgb(139, 148, 158) : Color.FromArgb(140, 150, 165);
+                preview.ForeColor = ThemePalette.TextMuted;
                 preview.Text = EmptyPreviewHint;
             }
             else
@@ -880,13 +909,17 @@ public partial class MainForm
             }
         };
 
+        Action<int> previewRow = delegate(int k)
+        {
+            if (k < 0 || k >= shownN || vHeads[k]) { setPreviewContent(""); return; }
+            setPreviewContent(vValues[k] + (string.IsNullOrEmpty(vNotes[k]) ? "" : Environment.NewLine + "注解：" + vNotes[k]));
+        };
         btnPrevCopy.Click += delegate
         {
             int k = list.Sel;
             if (k >= 0 && k < shownN && !vHeads[k])
             {
-                CopyToClipboard(vLabels[k], vValues[k]);
-                RecordRecentCopy(label, vLabels[k]);
+                copyRow(k);
             }
         };
 
@@ -926,7 +959,7 @@ public partial class MainForm
             {
                 int i = shown[k];
                 vLabels[k] = titles[i];
-                vValues[k] = isHead[i] ? "" : cmdOf(i);
+                vValues[k] = isHead[i] ? "" : ApplyTargetName(rawCommand(i), globalTargetName);
                 vAlts[k] = alts[i];
                 vNotes[k] = notes[i];
                 vHeads[k] = isHead[i];
@@ -942,12 +975,7 @@ public partial class MainForm
             for (int k = 0; k < shownN; k++) { if (vHeads[k]) { anyHead = true; break; } }
             btnCats.Enabled = anyHead;
             syncFoldBtn();
-            if (list.Sel >= 0 && list.Sel < shownN && !vHeads[list.Sel])
-            {
-                string pv = vValues[list.Sel];
-                if (!string.IsNullOrEmpty(vNotes[list.Sel])) pv = pv + Environment.NewLine + vNotes[list.Sel];
-                setPreviewContent(pv);
-            }
+            previewRow(list.Sel);
         };
 
         // 注册全局目标玩家名联动回调
@@ -975,6 +1003,7 @@ public partial class MainForm
                         bool kwHit = titles[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                                   || bodies[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                                   || alts[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
+                                  || ulxs[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                                   || notes[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                                   || PinyinHelper.Matches(GetCachedPinyinTitle(titles[i]), kw);
                         if (!kwHit) { hit = false; break; }
@@ -992,9 +1021,11 @@ public partial class MainForm
                 ? ("命中 " + hitCmds + " 条")
                 : ("共 " + cmdCount + " 条");
             list.EmptyText = tokens.Length > 0
-                ? ("（未找到匹配“" + q + "”的条目，按 Esc 清空筛选，或按 Alt+K 跨全库搜索）")
+                ? "当前表没有匹配项。按 Enter 打开全局搜索，Esc 清空筛选。"
                 : "（暂无条目）";
             layoutStrip();
+            list.Sel = -1;
+            list.ScrollTop = 0;
             rebuildView();
             setPreviewContent("");
         };
@@ -1081,20 +1112,14 @@ public partial class MainForm
 
         list.SelChanged += delegate
         {
-            int k = list.Sel;
-            if (k < 0 || k >= shownN) { setPreviewContent(""); return; }
-            string pv = vHeads[k] ? "" : vValues[k];
-            if (!vHeads[k] && !string.IsNullOrEmpty(vNotes[k]))
-                pv = pv + Environment.NewLine + vNotes[k];
-            setPreviewContent(pv);
+            previewRow(list.Sel);
         };
 
         list.ItemActivated += delegate
         {
             int k = list.Sel;
             if (k < 0 || k >= shownN || vHeads[k]) return;
-            CopyToClipboard(vLabels[k], vValues[k]);
-            RecordRecentCopy(label, vLabels[k]);
+            copyRow(k);
         };
 
         list.ItemRightClick += delegate(object s, MouseEventArgs e)
@@ -1103,26 +1128,24 @@ public partial class MainForm
             if (k < 0 || k >= shownN || vHeads[k]) return;
             var menu = new ContextMenuStrip();
             menu.Closed += delegate { SafeBeginInvoke(delegate { menu.Dispose(); }); };
-            var it1 = new ToolStripMenuItem("复制当前命令：" + Shorten(vValues[k]));
+            var it1 = new ToolStripMenuItem("复制当前命令：" + TextFile.Shorten(vValues[k]));
             it1.Click += delegate
             {
-                CopyToClipboard(vLabels[k], vValues[k]);
-                RecordRecentCopy(label, vLabels[k]);
+                copyRow(k);
             };
             menu.Items.Add(it1);
             if (!string.IsNullOrEmpty(vAlts[k]))
             {
                 // 修复 V1.8.3 Bug：右键复制替换命令同样应用当前全局目标玩家名
                 string altApplied = ApplyTargetName(vAlts[k], globalTargetName);
-                var it2 = new ToolStripMenuItem("复制替换命令：" + Shorten(altApplied));
+                var it2 = new ToolStripMenuItem("复制替换命令：" + TextFile.Shorten(altApplied));
                 it2.Click += delegate
                 {
-                    CopyToClipboard(vLabels[k], altApplied);
-                    RecordRecentCopy(label, vLabels[k]);
+                    if (CopyToClipboard(vLabels[k], altApplied)) RecordRecentCopy(label, vLabels[k]);
                 };
                 menu.Items.Add(it2);
             }
-            var it3 = new ToolStripMenuItem("仅复制名称：" + Shorten(vLabels[k]));
+            var it3 = new ToolStripMenuItem("仅复制名称：" + TextFile.Shorten(vLabels[k]));
             it3.Click += delegate { CopyToClipboard("条目名称", vLabels[k]); };
             menu.Items.Add(it3);
 
@@ -1173,17 +1196,7 @@ public partial class MainForm
                 int si = segMode.SelectedIndex;
                 if (si < 0 || si >= segModeMap.Length) return;
                 mode = segModeMap[si];
-                int keepSel = list.Sel;
                 rebuildView();
-                if (keepSel >= 0 && keepSel < shownN)
-                {
-                    list.Sel = keepSel;
-                    string pv = vHeads[keepSel] ? "" : vValues[keepSel];
-                    if (!vHeads[keepSel] && !string.IsNullOrEmpty(vNotes[keepSel]))
-                        pv = pv + Environment.NewLine + vNotes[keepSel];
-                    setPreviewContent(pv);
-                    list.Invalidate();
-                }
             };
         }
 
@@ -1214,7 +1227,7 @@ public partial class MainForm
                     list.Sel = next;
                     list.EnsureVisible(next);
                     list.Invalidate();
-                    setPreviewContent(vHeads[next] ? "" : vValues[next]);
+                    previewRow(next);
                 }
                 e.Handled = true;
             }
@@ -1227,7 +1240,7 @@ public partial class MainForm
                     list.Sel = prev;
                     list.EnsureVisible(prev);
                     list.Invalidate();
-                    setPreviewContent(vHeads[prev] ? "" : vValues[prev]);
+                    previewRow(prev);
                 }
                 e.Handled = true;
             }
@@ -1241,10 +1254,10 @@ public partial class MainForm
                     list.Sel = target;
                     list.EnsureVisible(target);
                     list.Invalidate();
-                    setPreviewContent(vValues[target]);
-                    CopyToClipboard(vLabels[target], vValues[target]);
-                    RecordRecentCopy(label, vLabels[target]);
+                    previewRow(target);
+                    copyRow(target);
                 }
+                else if (shownN == 0 && box.Text.Trim().Length > 0) OpenCommandPalette(false, box.Text.Trim());
                 e.Handled = true;
                 e.SuppressKeyPress = true;
             }
@@ -1275,6 +1288,16 @@ public partial class MainForm
             && !(idTxt.StartsWith("\"") && idTxt.EndsWith("\"")))
             idTxt = "\"" + idTxt + "\"";
         return idTxt;
+    }
+
+    // 右键「复制带引号昵称」专用：无论是否含空格或分号，一律包裹双引号
+    internal static string ForceQuoteTargetName(string idText)
+    {
+        string idTxt = (idText ?? "").Trim();
+        if (idTxt.Length == 0) return "";
+        if (idTxt.StartsWith("\"") && idTxt.EndsWith("\"") && idTxt.Length >= 2)
+            return idTxt;
+        return "\"" + idTxt + "\"";
     }
 
     // 把命令里的 ^ 换成目标玩家名；名字带空格/分号自动加引号
@@ -1437,11 +1460,11 @@ public partial class MainForm
 
     public static string DevJoinItem(string title, string main, string alt, string ulx, string note)
     {
-        string ct = CleanCtrl(title, true);
-        string cm = CleanCtrl(main, false);
-        string ca = CleanCtrl(alt, false);
-        string cu = CleanCtrl(ulx, true);
-        string cn = CleanCtrl(note, true);
+        string ct = TextFile.CleanCtrl(title, true);
+        string cm = TextFile.CleanCtrl(main, false);
+        string ca = TextFile.CleanCtrl(alt, false);
+        string cu = TextFile.CleanCtrl(ulx, true);
+        string cn = TextFile.CleanCtrl(note, true);
         string s = ct + "\u0001" + cm;
         if (!string.IsNullOrEmpty(ca) || !string.IsNullOrEmpty(cu)) s += "\u0002" + ca;
         else if (!string.IsNullOrEmpty(cn)) s += "\u0002";   // 只有注解时也要占位，否则注解会并进指令

@@ -1,4 +1,3 @@
-#if ADMIN_EDITION
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -558,6 +557,11 @@ public class CommandPaletteForm : Form
     }
 
     readonly List<PaletteEntry> allEntries;
+    readonly List<string> sources = new List<string>();
+    readonly HashSet<string> excluded = new HashSet<string>(StringComparer.Ordinal);
+    readonly Action<string> scopeChanged;
+    readonly Button scopeButton = new Button();
+    List<PaletteEntry> scopedEntries;
     readonly Func<PaletteEntry, bool, string> resolveCmd;
     readonly Action<PaletteEntry, bool> onExecute;
     readonly Func<string, bool> onTogglePin;
@@ -719,9 +723,14 @@ public class CommandPaletteForm : Form
         int initialDockMode,
         Action<int> dockChangedCb,
         bool fromGlobalHotkey,
-        PalettePlayerContext playerContext)
+        PalettePlayerContext playerContext, string excludedSources = "模型表", Action<string> scopeChangedCb = null)
     {
         allEntries = entries ?? new List<PaletteEntry>();
+        scopeChanged = scopeChangedCb;
+        foreach (PaletteEntry entry in allEntries)
+            if (!string.IsNullOrEmpty(entry.SourceTab) && !sources.Contains(entry.SourceTab)) sources.Add(entry.SourceTab);
+        foreach (string name in excludedSources.Split('|'))
+            if (name.Length > 0) excluded.Add(name);
         currentTarget = targetName ?? "";
         resolveCmd = resolver;
         onExecute = executeCb;
@@ -781,6 +790,15 @@ public class CommandPaletteForm : Form
         };
         Controls.Add(segMode);
 
+        scopeButton.FlatStyle = FlatStyle.Flat;
+        scopeButton.FlatAppearance.BorderColor = ThemePalette.Border;
+        scopeButton.BackColor = ThemePalette.SurfaceAlt;
+        scopeButton.Font = fFooter;
+        scopeButton.TabStop = false;
+        scopeButton.Click += delegate { ShowScopeMenu(); };
+        Controls.Add(scopeButton);
+        RebuildScope();
+
         lblCount = new Label();
         lblCount.Font = fFooter;
         lblCount.ForeColor = ThemePalette.TextMuted;
@@ -820,17 +838,21 @@ public class CommandPaletteForm : Form
 
     void ApplyModeTopControls()
     {
+        scopeButton.Visible = !playerMode;
         if (segMode != null) segMode.Visible = !playerMode;
         if (IsSideMode)
         {
             txtQuery.SetBounds(40, 14, Width - 54, 24);
+            scopeButton.SetBounds(Width - 116, 10, 104, 28);
+            if (!playerMode) txtQuery.Width = Width - 164;
             if (!playerMode) segMode.SetBounds(12, 48, 116, 26);
             lblCount.SetBounds(Width - 62, 50, 50, 22);
             listPanel.SetBounds(6, 86, Width - 12, Height - 126);
         }
         else
         {
-            txtQuery.SetBounds(42, 16, playerMode ? (Width - 282) : (Width - 232), 26);
+            txtQuery.SetBounds(42, 16, playerMode ? (Width - 282) : (Width - 344), 26);
+            scopeButton.SetBounds(Width - 292, 13, 104, 28);
             if (!playerMode) segMode.SetBounds(Width - 180, 13, 120, 28);
             lblCount.SetBounds(Width - 58, 16, 48, 22);
             listPanel.SetBounds(6, 56, Width - 12, Height - 92);
@@ -1117,11 +1139,18 @@ public class CommandPaletteForm : Form
         lblCount.Text = cnt + " 人";
     }
 
+    internal void SearchCommands(string query)
+    {
+        if (playerMode) ExitPlayerMode(false, query);
+        txtQuery.Text = query;
+        txtQuery.Focus(); txtQuery.SelectAll();
+    }
+
     void RunSearch(string query)
     {
         string q = (query ?? "").Trim();
         curTokens = q.Length == 0 ? new string[0] : q.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-        matches = ScoreAndFilter(allEntries, q, 120);
+        matches = ScoreAndFilter(scopedEntries, q, 120);
         selIdx = matches.Count > 0 ? 0 : -1;
         scrollIdx = 0;
         hoverIdx = -1;
@@ -1234,6 +1263,7 @@ public class CommandPaletteForm : Form
             currentServerAddr = addr;
         }
 
+        int seq = ++playerQuerySeq;
         OnlinePlayerCache cached;
         if (!forceRefresh && playerCtx.Cache != null && playerCtx.Cache.TryGetValue(addr, out cached)
             && cached != null && (DateTime.Now - cached.FetchedAt).TotalSeconds < 15.0)
@@ -1245,7 +1275,6 @@ public class CommandPaletteForm : Form
             return;
         }
 
-        int seq = ++playerQuerySeq;
         playerLoading = true;
         playerStatusNote = "正在获取玩家列表…";
         currentRawPlayers = new List<A2SPlayerInfo>();
@@ -1259,15 +1288,15 @@ public class CommandPaletteForm : Form
             bool ok = false;
             int ping = -1;
             var players = new List<A2SPlayerInfo>();
-            if (MainForm.ParseHostPort(addr, out host, out port))
-                ok = MainForm.A2SPlayersQuery(host, port, 1800, out players, out ping);
+            if (ServerListService.ParseHostPort(addr, out host, out port))
+                ok = ServerQueryService.A2SPlayersQuery(host, port, 1800, out players, out ping);
 
             if (IsDisposed) return;
             try
             {
                 BeginInvoke(new Action(delegate
                 {
-                    if (IsDisposed || !playerMode || seq != playerQuerySeq) return;
+                    if (IsDisposed || !playerMode || seq != playerQuerySeq || addr != currentServerAddr) return;
                     playerLoading = false;
                     if (!ok)
                     {
@@ -1322,43 +1351,7 @@ public class CommandPaletteForm : Form
         Task.Run(delegate
         {
             int n = snapshot.Count;
-            var results = new OnlinePlayerCache[n];
-            using (var gate = new SemaphoreSlim(8, 8))
-            using (var done = new CountdownEvent(n))
-            {
-                for (int i = 0; i < n; i++)
-                {
-                    int ix = i;
-                    ThreadPool.QueueUserWorkItem(delegate
-                    {
-                        try
-                        {
-                            gate.Wait();
-                            try
-                            {
-                                string host;
-                                int port;
-                                List<A2SPlayerInfo> plist;
-                                int ping;
-                                if (MainForm.ParseHostPort(snapshot[ix].Addr, out host, out port)
-                                    && MainForm.A2SPlayersQuery(host, port, 1400, out plist, out ping))
-                                {
-                                    results[ix] = new OnlinePlayerCache
-                                    {
-                                        Players = plist,
-                                        PingMs = ping,
-                                        FetchedAt = DateTime.Now
-                                    };
-                                }
-                            }
-                            finally { try { gate.Release(); } catch { } }
-                        }
-                        catch { }
-                        finally { try { done.Signal(); } catch { } }
-                    });
-                }
-                done.Wait(4500);
-            }
+            var results = ServerQueryService.QueryPlayerBatch(snapshot);
 
             if (IsDisposed) return;
             try
@@ -1485,6 +1478,49 @@ public class CommandPaletteForm : Form
         return menu;
     }
 
+    void RebuildScope()
+    {
+        scopedEntries = allEntries.FindAll(e => !excluded.Contains(e.SourceTab));
+        int active = sources.FindAll(s => !excluded.Contains(s)).Count;
+        scopeButton.Text = "范围 " + active + "/" + sources.Count + " ▾";
+        scopeButton.ForeColor = active == sources.Count ? ThemePalette.TextPrimary : ThemePalette.AccentSoftFg;
+    }
+
+    void ShowScopeMenu()
+    {
+        var menu = CreateThemedMenu();
+        menu.ShowCheckMargin = true;
+        var options = new List<ToolStripMenuItem>();
+        Action apply = delegate
+        {
+            foreach (var item in options) item.Checked = !excluded.Contains((string)item.Tag);
+            RebuildScope();
+            RunSearch(txtQuery.Text);
+            if (scopeChanged != null) scopeChanged(string.Join("|", excluded));
+        };
+        foreach (string source in sources)
+        {
+            var item = new ToolStripMenuItem(source) { Tag = source, Checked = !excluded.Contains(source) };
+            item.Click += delegate
+            {
+                string name = (string)item.Tag;
+                if (!excluded.Remove(name)) excluded.Add(name);
+                apply();
+            };
+            options.Add(item);
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("全部启用", null, delegate { excluded.Clear(); apply(); });
+        menu.Items.Add("恢复默认（不搜模型表）", null, delegate { excluded.Clear(); excluded.Add("模型表"); apply(); });
+        menu.Closing += delegate(object sender, ToolStripDropDownClosingEventArgs e)
+        {
+            if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true;
+        };
+        suppressDeactivateClose = true;
+        menu.Show(scopeButton, new Point(0, scopeButton.Height));
+    }
+
     void ShowServerPickerMenu()
     {
         if (!CanPickPlayer) return;
@@ -1533,20 +1569,20 @@ public class CommandPaletteForm : Form
         var miCopy = new ToolStripMenuItem("复制昵称");
         miCopy.Click += delegate
         {
-            menuTriggeredPaletteClose = true;
-            Close();
             if (playerCtx != null && playerCtx.OnCopyPlayerName != null)
                 playerCtx.OnCopyPlayerName(nm, false);
+            menuTriggeredPaletteClose = true;
+            Close();
         };
         menu.Items.Add(miCopy);
 
         var miQuote = new ToolStripMenuItem("复制昵称（带引号）");
         miQuote.Click += delegate
         {
-            menuTriggeredPaletteClose = true;
-            Close();
             if (playerCtx != null && playerCtx.OnCopyPlayerName != null)
                 playerCtx.OnCopyPlayerName(nm, true);
+            menuTriggeredPaletteClose = true;
+            Close();
         };
         menu.Items.Add(miQuote);
 
@@ -1990,7 +2026,7 @@ public class CommandPaletteForm : Form
 
         if (matches.Count == 0)
         {
-            TextRenderer.DrawText(g, "没找到匹配的指令，换个词或拼音试试", fTitle,
+            TextRenderer.DrawText(g, scopedEntries.Count < allEntries.Count ? "当前范围无匹配，点击上方「范围」调整搜索来源" : "没找到匹配的指令，换个词或拼音试试", fTitle,
                 new Rectangle(20, 40, w - 40, 32), ThemePalette.TextMuted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             return;
@@ -2188,4 +2224,3 @@ public class CommandPaletteForm : Form
         base.Dispose(disposing);
     }
 }
-#endif

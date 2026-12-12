@@ -23,40 +23,36 @@ public partial class MainForm
     // ---------------- 在线版本库（Pages Functions + KV） ----------------
     string HubBase()
     {
-        string b = hubUrl;
-        if (string.IsNullOrEmpty(b)) b = "https://rx-toolbox.pages.dev/api";
-        return b.TrimEnd('/');
+        return (hubUrl ?? "").TrimEnd('/');
     }
 
-    static string ReadResponseTextBounded(HttpWebResponse resp, int maxBytes)
+    static bool ValidHub(string url, bool dev)
     {
-        if (resp == null) return "";
-        if (resp.ContentLength > maxBytes)
-            throw new IOException("服务器响应体积超过上限");
-        using (var st = resp.GetResponseStream())
-        using (var ms = new MemoryStream())
+        if (!IsAllowedUpdateUrl(url, dev)) return false;
+        var uri = new Uri(url);
+        return uri.Query.Length == 0 && uri.Fragment.Length == 0 && uri.UserInfo.Length == 0
+            && (uri.IsLoopback && dev || uri.Host == "rx-toolbox.pages.dev" && uri.AbsolutePath.TrimEnd('/') == "/api");
+    }
+
+    static Exception HubHttpError(WebResponse response)
+    {
+        using (response)
         {
-            if (st == null) return "";
-            byte[] buf = new byte[16384];
-            int total = 0;
-            int n;
-            while ((n = st.Read(buf, 0, buf.Length)) > 0)
-            {
-                total += n;
-                if (total > maxBytes)
-                    throw new IOException("服务器响应体积超过上限");
-                ms.Write(buf, 0, n);
-            }
-            return Encoding.UTF8.GetString(ms.ToArray());
+            var http = response as HttpWebResponse;
+            string error = "";
+            try { error = MiniJson.JsonField(HttpResponseReader.ReadResponseTextBounded(response, 65536), "error"); }
+            catch { }
+            return new IOException("HTTP " + (http == null ? 0 : (int)http.StatusCode)
+                + (string.IsNullOrEmpty(error) ? "" : ": " + error));
         }
     }
 
-    string HubRequestOnce(string url, string method, byte[] postBytes, bool useProxy)
+    string HubRequestOnce(string url, string method, byte[] postBytes, bool useProxy, string key)
     {
-        var req = CreateHttpRequest(url, 20000, "RXToolbox/" + APP_VERSION_NUM, useProxy);
+        var req = CreateHttpRequest(url, 20000, "RXToolbox/" + AppInfo.APP_VERSION_NUM, useProxy);
         req.Method = method;
         req.AllowAutoRedirect = false;
-        req.Headers["X-Key"] = hubKey ?? "";
+        req.Headers["X-Key"] = key ?? "";
         if (postBytes != null)
         {
             req.ContentType = "application/json; charset=utf-8";
@@ -64,62 +60,37 @@ public partial class MainForm
             using (var st = req.GetRequestStream()) st.Write(postBytes, 0, postBytes.Length);
         }
         using (var resp = (HttpWebResponse)req.GetResponse())
-            return ReadResponseTextBounded(resp, 4 * 1024 * 1024);
+            return HttpResponseReader.ReadResponseTextBounded(resp, 4 * 1024 * 1024);
     }
 
-    string HubCall(string path, string method, string body)
+    string HubCall(string baseUrl, string key, string path, string method, string body)
     {
-        string baseUrl = HubBase();
-        if (!IsAllowedUpdateUrl(baseUrl))
-            throw new Exception("版本库地址必须以 https:// 开头");
+        if (!ValidHub(baseUrl, Program.IsDev)) throw new Exception("请检查版本库地址。");
         string url = baseUrl + path;
         byte[] postBytes = body != null ? Encoding.UTF8.GetBytes(body) : null;
         string raw = null;
         try
         {
-            raw = HubRequestOnce(url, method, postBytes, true);
+            raw = HubRequestOnce(url, method, postBytes, true, key);
         }
         catch (WebException we)
         {
-            if (we.Response != null)
-            {
-                int code = 0;
-                try { code = (int)((HttpWebResponse)we.Response).StatusCode; } catch { }
-                string errBody = "";
-                try
-                {
-                    errBody = ReadResponseTextBounded((HttpWebResponse)we.Response, 64 * 1024);
-                }
-                catch { }
-                string srvErr = JsonField(errBody, "error");
-                throw new Exception("HTTP " + code + (string.IsNullOrEmpty(srvErr) ? "" : ": " + srvErr));
-            }
-            if (we.Status == WebExceptionStatus.ProtocolError) throw;
+            if (we.Response != null) throw HubHttpError(we.Response);
+            // POST 超时可能已经写入。不能自动重发，否则可能重复提交。
+            if (method != "GET" || we.Status == WebExceptionStatus.ProtocolError) throw;
             try
             {
-                raw = HubRequestOnce(url, method, postBytes, false);
+                raw = HubRequestOnce(url, method, postBytes, false, key);
             }
             catch (WebException we2)
             {
-                if (we2.Response != null)
-                {
-                    int code = 0;
-                    try { code = (int)((HttpWebResponse)we2.Response).StatusCode; } catch { }
-                    string errBody = "";
-                    try
-                    {
-                        errBody = ReadResponseTextBounded((HttpWebResponse)we2.Response, 64 * 1024);
-                    }
-                    catch { }
-                    string srvErr = JsonField(errBody, "error");
-                    throw new Exception("HTTP " + code + (string.IsNullOrEmpty(srvErr) ? "" : ": " + srvErr));
-                }
+                if (we2.Response != null) throw HubHttpError(we2.Response);
                 throw;
             }
         }
         if (!string.IsNullOrEmpty(raw) && raw.IndexOf("\"ok\":false", StringComparison.Ordinal) >= 0)
         {
-            string srvErr = JsonField(raw, "error");
+            string srvErr = MiniJson.JsonField(raw, "error");
             throw new Exception(string.IsNullOrEmpty(srvErr) ? "请求被服务器拒绝" : srvErr);
         }
         return raw;
@@ -148,19 +119,19 @@ public partial class MainForm
     internal static List<string[]> ParseHubList(string json)
     {
         var rows = new List<string[]>();
-        if (string.IsNullOrEmpty(json)) return rows;
+        if (string.IsNullOrEmpty(json)) throw new FormatException();
         var root = MiniJson.Parse(json) as Dictionary<string, object>;
-        if (root == null) return rows;
+        if (root == null || !root.ContainsKey("ok") || !true.Equals(root["ok"])) throw new FormatException();
         object itemsObj;
-        if (!root.TryGetValue("items", out itemsObj)) return rows;
+        if (!root.TryGetValue("items", out itemsObj)) throw new FormatException();
         var items = itemsObj as List<object>;
-        if (items == null) return rows;
+        if (items == null) throw new FormatException();
         for (int i = 0; i < items.Count; i++)
         {
             var o = items[i] as Dictionary<string, object>;
-            if (o == null) continue;
+            if (o == null) throw new FormatException();
             string id = HubStr(o, "id");
-            if (string.IsNullOrEmpty(id)) continue;
+            if (!Regex.IsMatch(id, "^[a-z0-9-]+$")) throw new FormatException();
             string ts = HubStr(o, "ts");
             string when = ts;
             try
@@ -186,7 +157,7 @@ public partial class MainForm
         string m = ex == null ? "" : ex.Message;
         string low = m.ToLowerInvariant();
         if (m.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0)
-            return "密钥不对或未填写（服务器拒绝了）";
+            return "密钥无效或未填写，请检查版本库设置";
         if (m.IndexOf("forbidden", StringComparison.OrdinalIgnoreCase) >= 0)
             return "该密钥没有权限执行此操作（只有管理员密钥可删除）";
         if (low.Contains("rate limited") || low.Contains("daily write quota"))
@@ -194,7 +165,7 @@ public partial class MainForm
         if (low.Contains("timed out") || low.Contains("超时"))
             return "连接服务器超时，检查网络或服务器地址";
         if (low.Contains("resolve") || low.Contains("解析"))
-            return "域名解析失败（可能被运营商拦了），换网络再试";
+            return "无法解析域名，请检查网络和服务器地址";
         if (low.Contains("502") || low.Contains("503") || low.Contains("500"))
             return "服务器暂时不可用，稍后再试";
         if (low.Contains("connection") || low.Contains("连接"))
@@ -237,8 +208,93 @@ public partial class MainForm
     }
 
     volatile bool hubBusy = false;
+    bool hubDrawing, hubPrompt;
+    int hubContext, hubRetries;
+    System.Windows.Forms.Timer hubRetry;
+    readonly HubReconciliation hubChanges = new HubReconciliation();
 
-    void HubRunAsync(string busyMsg, Func<string> work, Action<string, Exception> done)
+    // 服务器已确认提交或删除，但 KV 列表可能仍返回更早的快照。
+    internal sealed class HubReconciliation
+    {
+        internal readonly List<string[]> Pending = new List<string[]>();
+        readonly Dictionary<string, DateTime> removed = new Dictionary<string, DateTime>();
+        internal void Reset() { Pending.Clear(); removed.Clear(); }
+        internal void Deleted(string id, DateTime now)
+        {
+            Pending.RemoveAll(row => row[4] == id);
+            removed[id] = now.AddMinutes(3);
+        }
+        internal List<string[]> Merge(List<string[]> incoming, DateTime now)
+        {
+            foreach (string id in new List<string>(removed.Keys)) if (removed[id] <= now) removed.Remove(id);
+            var seen = new HashSet<string>();
+            var rows = new List<string[]>();
+            foreach (var row in incoming)
+            {
+                if (removed.ContainsKey(row[4])) continue;
+                if (seen.Add(row[4])) rows.Add(row);
+            }
+            Pending.RemoveAll(row => seen.Contains(row[4]));
+            rows.InsertRange(0, Pending);
+            return rows;
+        }
+    }
+
+    void InvalidateHubContext()
+    {
+        hubContext++;
+        if (hubRetry != null) hubRetry.Stop();
+        hubChanges.Reset();
+        lastFailedUploadNote = "";
+        if (lvVersions != null) lvVersions.Items.Clear();
+        DevSetStatus("版本库设置已更改。请刷新列表后再选择版本。");
+    }
+
+    void ScheduleHubRefresh(bool restart)
+    {
+        if (restart) hubRetries = 0;
+        if (hubRetry == null)
+        {
+            hubRetry = new System.Windows.Forms.Timer(uiComponents);
+            hubRetry.Tick += delegate
+            {
+                if (hubBusy || hubPrompt) return;
+                hubRetry.Stop();
+                if (isClosing || activeNavKey != "dev" || !Visible) return;
+                hubRetries++;
+                DevHubRefresh();
+            };
+        }
+        hubRetry.Stop();
+        if (hubRetries >= 3) return;
+        hubRetry.Interval = new int[] { 6000, 20000, 45000 }[hubRetries];
+        hubRetry.Start();
+    }
+
+    void DrawVersions(List<string[]> rows, string selectedId)
+    {
+        hubDrawing = true;
+        lvVersions.BeginUpdate();
+        try
+        {
+            lvVersions.Items.Clear();
+            foreach (var row in rows)
+            {
+                string note = row[2] ?? "";
+                var item = new ListViewItem(row[0]) { Tag = row[4], ToolTipText = note };
+                item.SubItems.Add(row[1]);
+                item.SubItems.Add(note.Replace('\r', ' ').Replace('\n', ' ')).Tag = note;
+                int size;
+                item.SubItems.Add(int.TryParse(row[3], out size) ? (size / 1024.0).ToString("0.#") + " KB" : row[3]);
+                lvVersions.Items.Add(item);
+                if (row[4] == selectedId) item.Selected = true;
+            }
+        }
+        finally { lvVersions.EndUpdate(); hubDrawing = false; }
+        if (lvVersions.SelectedItems.Count > 0) lvVersions.SelectedItems[0].EnsureVisible();
+    }
+
+    void HubRunAsync(string busyMsg, string path, string method, string body, Action<string, Exception> done)
     {
         if (hubBusy)
         {
@@ -246,72 +302,51 @@ public partial class MainForm
             return;
         }
         hubBusy = true;
+        string endpoint = HubBase(), key = hubKey;
+        int context = hubContext;
+        txtHubUrl.ReadOnly = txtHubKey.ReadOnly = true;
         DevSetStatus(busyMsg);
         ThreadPool.QueueUserWorkItem(delegate
         {
             string res = null;
             Exception err = null;
-            try { res = work(); }
+            try { res = HubCall(endpoint, key, path, method, body); }
             catch (Exception ex) { err = ex; }
             SafeBeginInvoke(delegate
             {
                 hubBusy = false;
-                done(res, err);
+                txtHubUrl.ReadOnly = txtHubKey.ReadOnly = false;
+                if (context == hubContext && endpoint == HubBase() && key == hubKey) done(res, err);
             });
         });
     }
 
     void DevHubRefresh()
     {
-        HubRunAsync("正在刷新服务器版本列表…",
-            delegate { return HubCall("/list", "GET", null); },
+        HubRunAsync("正在刷新版本列表…", "/list", "GET", null,
             delegate(string json, Exception ex)
             {
                 if (ex != null)
                 {
-                    DevSetStatus("拉取列表失败：" + HubErrorText(ex) + "\r\n（检查服务器地址和密钥是否填对）");
+                    DevSetStatus("刷新失败，保留上次结果：" + HubErrorText(ex));
                     return;
                 }
-                List<string[]> rows = ParseHubList(json);
+                List<string[]> rows;
+                try { rows = ParseHubList(json); }
+                catch (FormatException) { DevSetStatus("版本列表格式异常，请稍后重试。"); return; }
                 if (lvVersions == null) return;
-                lvVersions.BeginUpdate();
-                lvVersions.Items.Clear();
-                for (int i = 0; i < rows.Count; i++)
-                {
-                    string rawNote = rows[i][2] ?? "";
-                    string flatNote = rawNote.Replace("\r\n", " ").Replace("\n", " ").Replace("\r", " ");
-                    var it = new ListViewItem(rows[i][0]);
-                    it.SubItems.Add(rows[i][1]);
-                    var noteSub = it.SubItems.Add(flatNote);
-                    noteSub.Tag = rawNote;
-                    string sz = rows[i][3];
-                    int n;
-                    if (int.TryParse(sz, out n)) sz = (n / 1024) + " KB";
-                    it.SubItems.Add(sz);
-                    it.Tag = rows[i][4];
-                    if (rawNote.Length > 0) it.ToolTipText = rawNote;
-                    lvVersions.Items.Add(it);
-                }
-                lvVersions.EndUpdate();
-                if (lvVersions.Items.Count > 0)
-                {
-                    lvVersions.Items[0].Selected = true;
-                    ShowSelectedVersionDetail("服务器上共 " + rows.Count + " 个版本（单击列表查看完整备注，双击或点按钮下载应用）：");
-                }
-                else
-                {
-                    DevSetStatus("服务器上共 0 个版本。");
-                }
+                string selected = lvVersions.SelectedItems.Count == 0 ? "" : Convert.ToString(lvVersions.SelectedItems[0].Tag);
+                rows = hubChanges.Merge(rows, DateTime.UtcNow);
+                DrawVersions(rows, selected);
+                bool waiting = hubChanges.Pending.Count > 0;
+                ShowSelectedVersionDetail("当前显示 " + rows.Count + " 个版本。" + (waiting ? "已提交，等待云端列表同步。" : ""));
+                if (waiting) ScheduleHubRefresh(false);
+                else if (hubRetry != null) hubRetry.Stop();
             });
     }
 
     void DevHubUpload()
     {
-        if (!IsAllowedUpdateUrl(HubBase()))
-        {
-            DevSetStatus("版本库地址无效：必须以 https:// 开头。");
-            return;
-        }
         if (string.IsNullOrEmpty(hubKey))
         {
             DevSetStatus("请先在“密钥”框中填写密钥后再上传。");
@@ -323,34 +358,64 @@ public partial class MainForm
             return;
         }
         // 上传者由服务器按密钥绑定，客户端不再询问
-        string note = PromptText("上传到服务器", "这次改了什么（支持多行，可留空）：", lastFailedUploadNote, true);
+        int added = 0, changed = 0, deleted = 0;
+        for (int i = 0; i < dataTabLists.Length; i++)
+        {
+            int a, c, d;
+            ComputeTabDiff(dataTabBase[i], dataTabLists[i], out a, out c, out d, null, null, null);
+            added += a; changed += c; deleted += d;
+        }
+        hubPrompt = true;
+        string note;
+        try { note = PromptText("提交完整快照 · 相对官方底表新增 " + added + "、修改 " + changed + "、删除 " + deleted,
+            "提交说明（可留空）", lastFailedUploadNote, true); }
+        finally { hubPrompt = false; }
         if (note == null) return;
         string data = BuildDataSnapshot(false, "", note);
-        string body = "{\"note\":\"" + JsonEsc(note) +
+        string body = "{\"note\":\"" + MiniJson.JsonEsc(note) +
                       "\",\"sha256\":\"" + Sha256Text(data) +
-                      "\",\"data\":\"" + JsonEsc(data) + "\"}";
-        HubRunAsync("正在上传数据到服务器…",
-            delegate { return HubCall("/submit", "POST", body); },
+                      "\",\"data\":\"" + MiniJson.JsonEsc(data) + "\"}";
+        HubRunAsync("正在上传数据到服务器…", "/submit", "POST", body,
             delegate(string resp, Exception ex)
             {
                 if (ex != null)
                 {
                     lastFailedUploadNote = note;
-                    DevSetStatus("上传失败（刚才输入的说明已暂存，下次打开会自动填回）：" + HubErrorText(ex));
+                    DevSetStatus((ex is WebException ? "无法确认提交结果，请先刷新列表，避免重复提交。" : "提交失败：") + HubErrorText(ex) + "（已暂存说明）");
                     return;
                 }
-                if (resp != null && resp.IndexOf("\"ok\":true", StringComparison.Ordinal) >= 0)
+                string id = ConfirmedHubId(resp);
+                if (id.Length > 0)
                 {
                     lastFailedUploadNote = "";
-                    string who = JsonField(resp, "author");
-                    DevSetStatus("已上传（上传者：" + (who.Length > 0 ? who : "未识别") + "）：" + JsonField(resp, "id") + "\r\n由于云端缓存，列表通常在十余秒后刷新显示。");
+                    string who = MiniJson.JsonField(resp, "author");
+                    var pending = new string[] { "等待列表同步", who, note, Encoding.UTF8.GetByteCount(data).ToString(), id };
+                    hubChanges.Pending.Insert(0, pending);
+                    var current = new List<string[]> { pending };
+                    foreach (ListViewItem item in lvVersions.Items)
+                        if (Convert.ToString(item.Tag) != id) current.Add(new string[] { item.Text, item.SubItems[1].Text, Convert.ToString(item.SubItems[2].Tag), item.SubItems[3].Text, Convert.ToString(item.Tag) });
+                    DrawVersions(current, id);
+                    DevSetStatus("已提交，等待云端列表同步。版本 ID：" + id);
+                    ScheduleHubRefresh(true);
                 }
                 else
                 {
                     lastFailedUploadNote = note;
-                    DevSetStatus("上传失败（刚才输入的说明已暂存）：" + resp);
+                    DevSetStatus("未收到有效的提交确认。请先刷新列表，提交说明已暂存。");
                 }
             });
+    }
+
+    static string ConfirmedHubId(string json)
+    {
+        try
+        {
+            var obj = MiniJson.Parse(json ?? "") as Dictionary<string, object>;
+            if (obj == null || !obj.ContainsKey("ok") || !true.Equals(obj["ok"])) return "";
+            string id = HubStr(obj, "id");
+            return Regex.IsMatch(id, "^[a-z0-9-]+$") ? id : "";
+        }
+        catch (FormatException) { return ""; }
     }
 
     void DevHubDownload()
@@ -361,8 +426,7 @@ public partial class MainForm
             return;
         }
         string id = Convert.ToString(lvVersions.SelectedItems[0].Tag);
-        HubRunAsync("正在从服务器下载版本 " + id + "…",
-            delegate { return HubCall("/get?id=" + Uri.EscapeDataString(id), "GET", null); },
+        HubRunAsync("正在从服务器下载版本 " + id + "…", "/get?id=" + Uri.EscapeDataString(id), "GET", null,
             delegate(string resp, Exception ex)
             {
                 if (ex != null)
@@ -375,7 +439,7 @@ public partial class MainForm
                 try
                 {
                     var rootObj = MiniJson.Parse(resp) as Dictionary<string, object>;
-                    if (rootObj != null)
+                    if (rootObj != null && rootObj.ContainsKey("ok") && true.Equals(rootObj["ok"]))
                     {
                         data = HubStr(rootObj, "data");
                         object metaObj;
@@ -392,7 +456,7 @@ public partial class MainForm
                     DevSetStatus("无法获取该版本数据：" + resp);
                     return;
                 }
-                if (metaSha.Length == 64 && !string.Equals(Sha256Text(data), metaSha, StringComparison.OrdinalIgnoreCase))
+                if (metaSha.Length > 0 && !string.Equals(Sha256Text(data), metaSha, StringComparison.OrdinalIgnoreCase))
                 {
                     DevSetStatus("下载数据 SHA-256 校验失败，已中止应用。");
                     return;
@@ -405,14 +469,25 @@ public partial class MainForm
                     return;
                 }
                 var sb = new StringBuilder();
-                foreach (var kv in parsed) sb.Append("· ").Append(kv.Key).Append("：").Append(kv.Value.Count).Append(" 条\r\n");
-                if (MessageBox.Show(this, meta + "\r\n" + sb + "\r\n确定将其应用为本机数据吗？（会先自动备份，仅保存与官方基准有差异的页签）",
-                    "下载并应用", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                foreach (var kv in parsed)
+                {
+                    int i = Array.IndexOf(dataTabLabels, kv.Key), a, c, d;
+                    if (i < 0) continue;
+                    ComputeTabDiff(dataTabLists[i], kv.Value, out a, out c, out d, null, null, null);
+                    sb.AppendFormat("· {0}：新增 {1}、修改 {2}、删除 {3}\r\n", kv.Key, a, c, d);
+                }
+                if (sb.Length == 0) { DevSetStatus("快照中没有本程序支持的数据表。"); return; }
+                hubPrompt = true;
+                DialogResult answer;
+                try { answer = MessageBox.Show(this, "版本 " + id + "\r\n" + meta + "\r\n" + sb + "\r\n应用到本地？程序会先备份，再替换上述数据表。",
+                    "确认应用快照", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2); }
+                finally { hubPrompt = false; }
+                if (answer != DialogResult.OK)
                 {
                     DevSetStatus("已取消应用版本 " + id + "。");
                     return;
                 }
-                ApplyDataOverrides(parsed, "应用线上版本(" + id + ")前自动备份");
+                if (!ApplyDataOverrides(parsed, "应用线上版本(" + id + ")前自动备份")) return;
                 DevSetStatus("已应用版本 " + id + "（原数据已自动备份），已即时生效。");
             });
     }
@@ -435,29 +510,31 @@ public partial class MainForm
         string note = it.SubItems.Count > 2 ? it.SubItems[2].Text : "";
         string ask = "确定要从服务器删除这个版本吗？\r\n\r\n" + it.Text + "　" + who + "\r\n" + note +
                      "\r\n\r\n删除后无法恢复，所有人的列表中也会同步移除。";
-        if (MessageBox.Show(this, ask, "删除版本", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
-            return;
-        HubRunAsync("正在删除版本 " + id + "…",
-            delegate { return HubCall("/del?id=" + Uri.EscapeDataString(id), "POST", ""); },
+        hubPrompt = true;
+        try { if (MessageBox.Show(this, ask, "删除版本", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return; }
+        finally { hubPrompt = false; }
+        HubRunAsync("正在删除版本 " + id + "…", "/del?id=" + Uri.EscapeDataString(id), "POST", "",
             delegate(string resp, Exception ex)
             {
                 if (ex != null)
                 {
-                    DevSetStatus("删除失败：" + HubErrorText(ex));
+                    DevSetStatus((ex is WebException ? "无法确认删除结果，请刷新列表核对。" : "删除失败：") + HubErrorText(ex));
                     return;
                 }
-                if (resp != null && resp.IndexOf("\"ok\":true", StringComparison.Ordinal) >= 0)
+                if (ConfirmedHubId(resp) == id)
                 {
+                    hubChanges.Deleted(id, DateTime.UtcNow);
                     if (it.ListView == lvVersions) lvVersions.Items.Remove(it);
                     DevSetStatus("已删除版本：" + id);
+                    ScheduleHubRefresh(true);
                 }
                 else if (resp != null && resp.IndexOf("forbidden", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    DevSetStatus("这个密钥没有删除权限（只有作者密钥可以删）。");
+                    DevSetStatus("当前身份没有删除权限，请使用管理员密钥。");
                 }
                 else
                 {
-                    DevSetStatus("删除失败：" + resp);
+                    DevSetStatus("未收到该版本的删除确认，请刷新列表核对。");
                 }
             });
     }
@@ -503,10 +580,10 @@ public partial class MainForm
     {
         try
         {
-            if (string.IsNullOrEmpty(settingsPath) || !File.Exists(settingsPath)) return;
+            if (string.IsNullOrEmpty(paths.Settings) || !File.Exists(paths.Settings)) return;
             string encVal = "";
             string plainVal = "";
-            foreach (string line in File.ReadAllLines(settingsPath, Encoding.UTF8))
+            foreach (string line in File.ReadAllLines(paths.Settings, Encoding.UTF8))
             {
                 int eq = line.IndexOf('=');
                 if (eq <= 0) continue;
@@ -534,7 +611,7 @@ public partial class MainForm
     {
         var sb = new StringBuilder();
         sb.Append("# RX 工具箱 数据表\n");
-        sb.Append("# 版本 ").Append(APP_VERSION_NUM).Append("\n");
+        sb.Append("# 版本 ").Append(AppInfo.APP_VERSION_NUM).Append("\n");
         sb.Append("# 时间 ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append("\n");
         if (submission)
         {
@@ -647,17 +724,19 @@ public partial class MainForm
                 note = PromptText("生成本次提交", "这次改了什么（支持多行，可留空）：", "", true);
                 if (note == null) note = "";
             }
-            var dlg = new SaveFileDialog();
-            dlg.Filter = submission ? "提交包 (*.rxdata)|*.rxdata|所有文件 (*.*)|*.*"
-                                    : "数据快照 (*.rxdata)|*.rxdata|所有文件 (*.*)|*.*";
-            dlg.FileName = (submission ? "RX提交-" : "RX数据-") + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".rxdata";
-            dlg.Title = submission ? "保存提交包" : "导出数据表";
-            // 默认落在数据目录（就是 exe 所在目录），和「打开数据目录」一致
-            try { dlg.InitialDirectory = Path.GetDirectoryName(dataOverridePath); } catch { }
-            if (dlg.ShowDialog(this) != DialogResult.OK) return;
-
-            File.WriteAllText(dlg.FileName, BuildDataSnapshot(submission, author, note), new UTF8Encoding(true));
-            DevSetStatus("已保存：" + dlg.FileName + "\r\n\r\n" +
+            string path;
+            using (var dlg = new SaveFileDialog())
+            {
+                dlg.Filter = submission ? "提交包 (*.rxdata)|*.rxdata|所有文件 (*.*)|*.*"
+                                        : "数据快照 (*.rxdata)|*.rxdata|所有文件 (*.*)|*.*";
+                dlg.FileName = (submission ? "RX提交-" : "RX数据-") + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".rxdata";
+                dlg.Title = submission ? "保存提交包" : "导出数据表";
+                dlg.InitialDirectory = Path.GetDirectoryName(paths.Overrides);
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
+            File.WriteAllText(path, BuildDataSnapshot(submission, author, note), new UTF8Encoding(true));
+            DevSetStatus("已保存：" + path + "\r\n\r\n" +
                 (submission ? "将该文件发送给作者即可。" : "可用 Excel 打开编辑，完成后再点击“导入数据”。"));
         }
         catch (Exception ex)
@@ -670,13 +749,16 @@ public partial class MainForm
     {
         try
         {
-            var dlg = new OpenFileDialog();
-            dlg.Filter = "数据文件 (*.rxdata;*.txt;*.tsv)|*.rxdata;*.txt;*.tsv|所有文件 (*.*)|*.*";
-            dlg.Title = "导入数据表";
-            if (dlg.ShowDialog(this) != DialogResult.OK) return;
-
+            string path;
+            using (var dlg = new OpenFileDialog())
+            {
+                dlg.Filter = "数据文件 (*.rxdata;*.txt;*.tsv)|*.rxdata;*.txt;*.tsv|所有文件 (*.*)|*.*";
+                dlg.Title = "导入数据表";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                path = dlg.FileName;
+            }
             string meta;
-            var parsed = ParseDataSnapshot(File.ReadAllText(dlg.FileName, Encoding.UTF8), out meta);
+            var parsed = ParseDataSnapshot(File.ReadAllText(path, Encoding.UTF8), out meta);
             if (parsed.Count == 0)
             {
                 DevSetStatus("未在该文件中识别到任何数据表。\r\n请确认其为通过“导出数据”或“生成提交包”生成的 .rxdata 文件。");
@@ -704,7 +786,7 @@ public partial class MainForm
             if (MessageBox.Show(this, msg, "导入预览", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
                 return;
 
-            ApplyDataOverrides(parsed, "导入 .rxdata 数据前自动备份");
+            if (!ApplyDataOverrides(parsed, "导入 .rxdata 数据前自动备份")) return;
             DevSetStatus(report.ToString() + "\r\n已保存差异页签并即时刷新页面（原数据已自动备份）。");
         }
         catch (Exception ex)
@@ -727,12 +809,14 @@ public partial class MainForm
     }
 
 
-    void ApplyDataOverrides(Dictionary<string, List<string>> tables, string autoBakReason)
+    bool ApplyDataOverrides(Dictionary<string, List<string>> tables, string autoBakReason)
     {
-        string bakPath;
-        CreateBackupSnapshot("auto", string.IsNullOrEmpty(autoBakReason) ? "覆盖本地数据前自动备份" : autoBakReason, out bakPath);
+        if (!ProtectBeforeChange(this, autoBakReason)) return false;
         HotApplyOverrides(tables);   // 立刻生效，不用重启
-        SaveDataOverrides();         // 只写与内置基准有差异的页签，避免未改页被永久锁死
+        if (SaveDataOverrides()) return true;
+        HotReloadRestoredState(false, true, false, false, false);
+        DevSetStatus("未能写入本地修改，已重新读取磁盘数据。");
+        return false;
     }
 
     Panel BuildDevPage()
@@ -752,7 +836,7 @@ public partial class MainForm
         int x = 20, y = 16, w = 700;
 
         var t1 = new Label();
-        t1.Text = "开发者工具";
+        t1.Text = "本地数据";
         t1.Font = TrackFont("Microsoft YaHei UI", 15f, FontStyle.Bold);
         t1.ForeColor = Color.FromArgb(26, 58, 104);
         t1.SetBounds(x, y, w, 34);
@@ -761,7 +845,7 @@ public partial class MainForm
         y += 38;
 
         var t2 = new Label();
-        t2.Text = "用来校对、补齐指令表。只处理数据，不涉及程序本体；数据版本 " + APP_VERSION_NUM + "。";
+        t2.Text = "导入前可查看各表的变化。应用快照会自动备份当前数据。";
         t2.Font = fHint;
         t2.ForeColor = Color.FromArgb(112, 124, 142);
         t2.SetBounds(x, y, w, 22);
@@ -800,15 +884,14 @@ public partial class MainForm
         bFolder.SetBounds(x + 390, y, 130, 34);
         bFolder.Click += delegate
         {
-            try { using (var p = System.Diagnostics.Process.Start(Path.GetDirectoryName(dataOverridePath))) { } }
+            try { using (var p = System.Diagnostics.Process.Start(Path.GetDirectoryName(paths.Overrides))) { } }
             catch (Exception ex) { DevSetStatus("打开失败：" + ex.Message); }
         };
         host.Controls.Add(bFolder);
         y += 46;
 
         var tip = new Label();
-        tip.Text = "本地流程：通过“编辑条目”或 Excel 修改数据 → 生成提交包 → 发送给作者。\r\n" +
-                   "在线流程：填写服务器地址与密钥 → 上传当前数据，其他设备即可在列表中选择版本下载。";
+        tip.Text = "离线提交：编辑数据后，生成提交包并发送给作者。\r\n在线提交：填写密钥后提交所有表。其他设备需等列表同步后才能看到新版本。";
         tip.Font = fHint;
         tip.ForeColor = Color.FromArgb(120, 130, 146);
         tip.SetBounds(x, y, w, 44);
@@ -844,9 +927,21 @@ public partial class MainForm
         txtHubKey.Font = fHint;
         txtHubKey.UseSystemPasswordChar = true;
         txtHubKey.SetBounds(x + 496, y, 150, 24);
+        txtHubUrl.TextChanged += delegate { InvalidateHubContext(); };
+        txtHubKey.TextChanged += delegate { InvalidateHubContext(); };
         host.Controls.Add(txtHubKey);
         y += 34;
 
+        Func<bool> saveHub = delegate
+        {
+            if (hubBusy) { toast.ShowText("正在处理上一项请求，请稍候"); return false; }
+            string address = txtHubUrl.Text.Trim().TrimEnd('/');
+            if (!ValidHub(address, Program.IsDev)) { DevSetStatus("请填写管理版版本库地址：https://rx-toolbox.pages.dev/api"); return false; }
+            hubUrl = address;
+            hubKey = txtHubKey.Text.Trim();
+            SaveHubSettings();
+            return true;
+        };
         var bSave = new Button();
         bSave.Text = "保存设置";
         bSave.FlatStyle = FlatStyle.Flat;
@@ -854,24 +949,19 @@ public partial class MainForm
         bSave.SetBounds(x, y, 96, 32);
         bSave.Click += delegate
         {
-            hubUrl = txtHubUrl.Text.Trim();
-            hubKey = txtHubKey.Text.Trim();
-            SaveHubSettings();
+            if (!saveHub()) return;
             DevSetStatus("服务器设置已保存。");
         };
         host.Controls.Add(bSave);
 
         var bUp = new Button();
-        bUp.Text = "上传当前数据";
+        bUp.Text = "提交完整快照";
         bUp.FlatStyle = FlatStyle.Flat;
         bUp.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
         bUp.SetBounds(x + 104, y, 118, 32);
         bUp.Click += delegate
         {
-            hubUrl = txtHubUrl.Text.Trim();
-            hubKey = txtHubKey.Text.Trim();
-            SaveHubSettings();
-            DevHubUpload();
+            if (saveHub()) DevHubUpload();
         };
         host.Controls.Add(bUp);
 
@@ -882,10 +972,7 @@ public partial class MainForm
         bList.SetBounds(x + 230, y, 96, 32);
         bList.Click += delegate
         {
-            hubUrl = txtHubUrl.Text.Trim();
-            hubKey = txtHubKey.Text.Trim();
-            SaveHubSettings();
-            DevHubRefresh();
+            if (saveHub()) DevHubRefresh();
         };
         host.Controls.Add(bList);
 
@@ -899,7 +986,7 @@ public partial class MainForm
         host.Controls.Add(bDel);
 
         var bDown = new Button();
-        bDown.Text = "下载并应用选中版本";
+        bDown.Text = "下载并查看差异…";
         bDown.FlatStyle = FlatStyle.Flat;
         bDown.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
         bDown.SetBounds(x + 334, y, 170, 32);
@@ -910,6 +997,7 @@ public partial class MainForm
         lvVersions = new BufferedListView();
         lvVersions.View = View.Details;
         lvVersions.FullRowSelect = true;
+        lvVersions.MultiSelect = false;
         lvVersions.HideSelection = false;
         lvVersions.ShowItemToolTips = true;
         lvVersions.Font = fHint;
@@ -918,7 +1006,7 @@ public partial class MainForm
         lvVersions.Columns.Add("提交人", 110);
         lvVersions.Columns.Add("备注", 320);
         lvVersions.Columns.Add("大小", 70);
-        lvVersions.SelectedIndexChanged += delegate { ShowSelectedVersionDetail(null); };
+        lvVersions.SelectedIndexChanged += delegate { if (!hubBusy && !hubDrawing) ShowSelectedVersionDetail(null); };
         lvVersions.DoubleClick += delegate { DevHubDownload(); };
 
         var cmsVer = new ContextMenuStrip();
@@ -942,7 +1030,7 @@ public partial class MainForm
             if (TrySetClipboardText(rawNote.Replace("\r\n", "\n").Replace("\n", "\r\n")))
                 toast.ShowText("已复制完整备注说明");
         };
-        var miDownVer = new ToolStripMenuItem("下载并应用此版本");
+        var miDownVer = new ToolStripMenuItem("下载并查看差异…");
         miDownVer.Click += delegate { DevHubDownload(); };
         var miDelVer = new ToolStripMenuItem("删除此版本");
         miDelVer.Click += delegate { DevHubDelete(); };
@@ -967,7 +1055,7 @@ public partial class MainForm
         txtDevStatus.BackColor = Color.FromArgb(248, 250, 253);
         txtDevStatus.Font = fHint;
         txtDevStatus.SetBounds(x, y, w, 140);
-        txtDevStatus.Text = "（这里显示导出/导入/上传结果，及所选版本的完整备注说明）";
+        txtDevStatus.Text = "刷新列表后，单击版本查看完整备注，双击下载并查看差异。";
         host.Controls.Add(txtDevStatus);
         y += 152;
 

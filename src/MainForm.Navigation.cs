@@ -1,4 +1,3 @@
-#if ADMIN_EDITION
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -40,13 +39,13 @@ public partial class MainForm
     bool suppressGlobalTargetEvent = false;
 
     // 收藏（pins.txt）与最近使用（单次/持久化）
-    string pinsPath = "";
     readonly HashSet<string> pinnedKeys = new HashSet<string>(StringComparer.Ordinal);
     readonly List<string> recentPinKeys = new List<string>();
     readonly Dictionary<string, string> titlePyCache = new Dictionary<string, string>(StringComparer.Ordinal);
     readonly Dictionary<string, PinyinTitle> titlePinyinCache = new Dictionary<string, PinyinTitle>(StringComparer.Ordinal);
     bool navRailCollapsed = false;
     int paletteOpacityPct = CommandPaletteForm.DefaultOpacityPct;
+    string paletteExcluded = "模型表";
     int paletteDockMode = CommandPaletteForm.DockCenter;
     IntPtr palettePrevFg = IntPtr.Zero;
     ToolTip tipGlobalSearch;
@@ -54,7 +53,6 @@ public partial class MainForm
 
     // 管理版三个工具一级页面容器
     Panel joinNavPage, crossNavPage, timerNavPage, macroNavPage;
-    Label lblToolPageTip;
 
     public static string MakePinKey(string sourceTab, string title)
     {
@@ -86,8 +84,8 @@ public partial class MainForm
         pinnedKeys.Clear();
         try
         {
-            if (string.IsNullOrEmpty(pinsPath) || !File.Exists(pinsPath)) return;
-            foreach (string raw in File.ReadAllLines(pinsPath, Encoding.UTF8))
+            if (string.IsNullOrEmpty(paths.Pins) || !File.Exists(paths.Pins)) return;
+            foreach (string raw in File.ReadAllLines(paths.Pins, Encoding.UTF8))
             {
                 string line = (raw ?? "").Trim();
                 if (line.Length == 0) continue;
@@ -101,10 +99,10 @@ public partial class MainForm
     {
         try
         {
-            if (string.IsNullOrEmpty(pinsPath)) return;
+            if (string.IsNullOrEmpty(paths.Pins)) return;
             var arr = new List<string>(pinnedKeys);
             arr.Sort(StringComparer.Ordinal);
-            AtomicWriteText(pinsPath, string.Join("\r\n", arr.ToArray()));
+            TextFile.AtomicWriteText(paths.Pins, string.Join("\r\n", arr.ToArray()));
         }
         catch (Exception ex) { Native.Log("pins save fail: " + ex.Message); }
     }
@@ -158,7 +156,7 @@ public partial class MainForm
             txtGlobalTarget.Text = clean;
             suppressGlobalTargetEvent = false;
         }
-        if (btnTargetClear != null) btnTargetClear.Visible = clean.Length > 0;
+        UpdateHeaderBar();
         if (recordHistory && clean.Length > 0)
         {
             recentTargets.RemoveAll(delegate(string s) { return string.Equals(s, clean, StringComparison.OrdinalIgnoreCase); });
@@ -200,42 +198,9 @@ public partial class MainForm
 
     void BuildAdminShell(string[] tabTitles, string[][] tabItems)
     {
-        pinsPath = Path.Combine(dataRootDir, "pins.txt");
         LoadPins();
 
-        // 底部交互状态胶囊栏
-        statusPillBar = new StatusPillBar();
-        statusPillBar.Dock = DockStyle.Bottom;
-        statusPillBar.Pills.Add(new StatusPillBar.Pill
-        {
-            Key = "cross", Text = "准星：关闭", DotColor = ThemePalette.TextMuted,
-            Tooltip = "单击直接开启/关闭外置屏幕准星",
-            OnClick = delegate { ToggleCross(); }
-        });
-        statusPillBar.Pills.Add(new StatusPillBar.Pill
-        {
-            Key = "join", Text = "挤服：待命", DotColor = ThemePalette.TextMuted,
-            Tooltip = "单击跳转到「挤服助手」",
-            OnClick = delegate { SwitchNavPage("join"); }
-        });
-        statusPillBar.Pills.Add(new StatusPillBar.Pill
-        {
-            Key = "timer", Text = "倒计时：18:00", DotColor = ThemePalette.TextMuted,
-            Tooltip = "单击跳转到「倒计时」",
-            OnClick = delegate { SwitchNavPage("timer"); }
-        });
-        statusPillBar.Pills.Add(new StatusPillBar.Pill
-        {
-            Key = "hk", Text = "热键：正常", DotColor = ThemePalette.Success,
-            Tooltip = "单击打开「热键设置」查看或修改快捷键",
-            OnClick = delegate { ShowHotkeyDialog(); }
-        });
-        statusPillBar.Pills.Add(new StatusPillBar.Pill
-        {
-            Key = "theme", Text = "护眼浅色", DotColor = ThemePalette.Accent, RightAlign = true,
-            Tooltip = "单击循环切换主题：护眼浅色 / 跟随系统 / 夜间深色",
-            OnClick = delegate { themeMode = (themeMode + 1) % 3; ApplyTheme(); SaveSettings(); }
-        });
+        BuildStatusBar();
 
         // 左侧可折叠导航轨
         navRail = new NavRail();
@@ -243,14 +208,14 @@ public partial class MainForm
         navRail.SelectionChanged += delegate(string key) { SwitchNavPage(key); };
         navRail.CollapseToggled += delegate
         {
-            navRailCollapsed = navRail.Collapsed;
+            navRailCollapsed = navRail.UserCollapsed;
             SaveSettings();
             LayoutHeaderBar();
             SyncSettingsPageUi();
         };
 
         // 右侧主工作区
-        adminRightHost = new Panel();
+        adminRightHost = new NavWorkspace(navRail);
         adminRightHost.Dock = DockStyle.Fill;
         adminRightHost.BackColor = ThemePalette.Canvas;
 
@@ -298,7 +263,7 @@ public partial class MainForm
         txtGlobalTarget.SetBounds(308, 12, 152, 25);
         txtGlobalTarget.HandleCreated += delegate
         {
-            try { Native.SetCueBanner(txtGlobalTarget.Handle, "留空 = ^ (自己)"); } catch { }
+            try { Native.SetCueBanner(txtGlobalTarget.Handle, "自己 (^) · 输入昵称"); } catch { }
         };
         txtGlobalTarget.TextChanged += delegate
         {
@@ -414,7 +379,7 @@ public partial class MainForm
         }
 
         customPage = BuildCustomPage();
-        RegisterNavPage("custom", "自定义复制", "实战工具", NavIconKind.Bookmark, cTitles.Length, customPage);
+        RegisterNavPage("custom", "自定义复制", "实战工具", NavIconKind.Bookmark, cardStore.Count, customPage);
 
         BuildAdminToolNavPages();
 
@@ -497,7 +462,7 @@ public partial class MainForm
             TextRenderer.DrawText(g, sc, fKbd, kbd, ThemePalette.TextMuted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
-            TextRenderer.DrawText(g, "快捷搜索指令", fHint,
+            TextRenderer.DrawText(g, "全局搜索", fHint,
                 new Rectangle(28, 0, Math.Max(40, kbd.Left - 32), h),
                 hovered ? ThemePalette.TextPrimary : ThemePalette.TextMuted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
@@ -547,37 +512,22 @@ public partial class MainForm
     {
         joinNavPage = new Panel();
         joinNavPage.BackColor = ThemePalette.Surface;
-        AddAdminToolDivider(joinNavPage);
-        CreateJoinPanel(joinNavPage, 50);
+        CreateJoinPanel(joinNavPage, 6);
 
         crossNavPage = new Panel();
         crossNavPage.BackColor = ThemePalette.Surface;
-        AddAdminToolDivider(crossNavPage);
-        CreateCrossPanel(crossNavPage, 50);
+        CreateCrossPanel(crossNavPage, 6);
 
         timerNavPage = new Panel();
         timerNavPage.BackColor = ThemePalette.Surface;
-        AddAdminToolDivider(timerNavPage);
-        CreateTimerPanel(timerNavPage, 50);
+        CreateTimerPanel(timerNavPage, 6);
 
         macroNavPage = new Panel();
         macroNavPage.BackColor = ThemePalette.Surface;
-        AddAdminToolDivider(macroNavPage);
-        CreateMacroPanel(macroNavPage, 50);
+        CreateMacroPanel(macroNavPage, 6);
 
-        lblToolPageTip = new Label();
-        lblToolPageTip.Font = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Regular);
-        lblToolPageTip.ForeColor = ThemePalette.TextSecondary;
-        lblToolPageTip.AutoEllipsis = true;
-        lblToolPageTip.UseMnemonic = false;
-        lblToolPageTip.SetBounds(12, 15, 360, 22);
-        joinNavPage.Controls.Add(lblToolPageTip);
-        CreateToolUtilityButtons(joinNavPage);
-
-        joinNavPage.Resize += delegate { LayoutToolBar(); };
-        crossNavPage.Resize += delegate { LayoutToolBar(); };
-        timerNavPage.Resize += delegate { LayoutToolBar(); };
-        macroNavPage.Resize += delegate { LayoutToolBar(); LayoutMacroPanel(); };
+        CreateToolUtilityButtons();
+        macroNavPage.Resize += delegate { LayoutMacroPanel(); };
 
         RegisterNavPage("join", "挤服助手", "实战工具", NavIconKind.Server, 0, joinNavPage);
         RegisterNavPage("cross", "屏幕准星", "实战工具", NavIconKind.Crosshair, 0, crossNavPage);
@@ -588,37 +538,6 @@ public partial class MainForm
         FillSrvList();
         ApplyModeUi();
         UpdateHotkeyLabels();
-    }
-
-    void AddAdminToolDivider(Panel host)
-    {
-        var div = new Panel();
-        div.SetBounds(8, 46, Math.Max(100, host.ClientSize.Width - 16), 1);
-        div.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        div.BackColor = Color.FromArgb(226, 232, 240);
-        host.Controls.Add(div);
-    }
-
-    void MountSharedToolStrip(Panel targetPage)
-    {
-        if (targetPage == null || btnHotkey == null) return;
-        if (lblToolPageTip != null && lblToolPageTip.Parent != targetPage) targetPage.Controls.Add(lblToolPageTip);
-        if (btnHotkeyOff != null && btnHotkeyOff.Parent != targetPage) targetPage.Controls.Add(btnHotkeyOff);
-        if (bLog != null && bLog.Parent != targetPage) targetPage.Controls.Add(bLog);
-        if (btnHotkey != null && btnHotkey.Parent != targetPage) targetPage.Controls.Add(btnHotkey);
-
-        if (lblToolPageTip != null)
-        {
-            if (targetPage == joinNavPage)
-                lblToolPageTip.Text = "实时查看人数与回合 · 推荐「自动进服」后台蹲位（防 30s 冷却）";
-            else if (targetPage == crossNavPage)
-                lblToolPageTip.Text = "自定义屏幕准星样式、颜色、偏移与透明图片";
-            else if (targetPage == timerNavPage)
-                lblToolPageTip.Text = "游戏内悬浮倒计时 · 支持多套方案与拖动时间轴";
-            else if (targetPage == macroNavPage)
-                lblToolPageTip.Text = "自由组合搭配快捷键（支持按住 / 连发 / 瞬时组合，切出游戏自动松键）";
-        }
-        LayoutToolBar();
     }
 
     void SwitchNavPage(string key)
@@ -634,10 +553,10 @@ public partial class MainForm
         cur.BringToFront();
 
         if (key == "fav") RefreshFavoritesPage();
-        else if (key == "join") { MountSharedToolStrip(joinNavPage); LayoutJoin(); }
-        else if (key == "cross") { MountSharedToolStrip(crossNavPage); LayoutCrossPanel(); if (crossPreview != null) crossPreview.Invalidate(); }
-        else if (key == "timer") { MountSharedToolStrip(timerNavPage); LayoutTimer(); }
-        else if (key == "macros") { MountSharedToolStrip(macroNavPage); LayoutMacroPanel(); RefreshMacroListUi(); }
+        else if (key == "join") { LayoutJoin(); }
+        else if (key == "cross") { LayoutCrossPanel(); if (crossPreview != null) crossPreview.Invalidate(); }
+        else if (key == "timer") { LayoutTimer(); }
+        else if (key == "macros") { LayoutMacroPanel(); RefreshMacroListUi(); }
         else if (key == "settings") { SyncSettingsPageUi(); LayoutSettingsPage(); }
 
         UpdateHeaderBar();
@@ -661,25 +580,23 @@ public partial class MainForm
         if (activeNavKey == "fav")
             lblHeaderSub.Text = "已收藏 " + pinnedKeys.Count + " 项 · 最近用过 " + recentPinKeys.Count + " 项";
         else if (activeNavKey.StartsWith("data:", StringComparison.Ordinal))
-            lblHeaderSub.Text = (it != null ? ("共 " + it.BadgeCount + " 条 · 点一下即复制，点左侧 ★ 收藏") : "点一下即复制");
+            lblHeaderSub.Text = (it != null ? ("共 " + it.BadgeCount + " 条 · 单击复制") : "单击复制");
         else if (activeNavKey == "custom")
-            lblHeaderSub.Text = "共 " + cTitles.Length + " 张卡片 · 支持 {target} 替换目标玩家";
+            lblHeaderSub.Text = "共 " + cardStore.Count + " 张卡片 · 支持 {target} 替换目标玩家";
         else if (activeNavKey == "join")
-            lblHeaderSub.Text = "已收藏 " + favList.Length + " 个服务器 · 可按人数或延迟排序";
+            lblHeaderSub.Text = "已收藏 " + favList.Length + " 台服务器 · 点击列标题排序";
         else if (activeNavKey == "cross")
-            lblHeaderSub.Text = "当前样式：" + Overlay.Styles[overlay.StyleIndex] + " · " + Overlay.ColorNames[overlay.ColorIndex];
+            lblHeaderSub.Text = CrossSummary();
         else if (activeNavKey == "timer")
-            lblHeaderSub.Text = timerRunning ? (timerPaused ? "倒计时已暂停" : "倒计时运行中") : "常用倒计时方案与时间轴";
+            lblHeaderSub.Text = TimerSummary();
         else if (activeNavKey == "macros")
-            lblHeaderSub.Text = macrosEnabled
-                ? ("已启用 " + CountEnabledMacros() + " 条规则 · " + (CountActiveMacros() > 0 ? (CountActiveMacros() + " 项运行中") : "游戏前台待命中"))
-                : "自定义按键总开关已关闭";
+            lblHeaderSub.Text = MacroSummary();
         else if (activeNavKey == "dev")
             lblHeaderSub.Text = "导出导入指令表，与在线版本库同步";
         else if (activeNavKey == "settings")
             lblHeaderSub.Text = "外观、快捷搜索、在线选人、热键与备份";
         else if (activeNavKey == "about")
-            lblHeaderSub.Text = APP_VERSION + " · 构建 " + APP_BUILD_DATE + " · 单文件绿色版";
+            lblHeaderSub.Text = AppInfo.APP_VERSION + " · 构建 " + AppInfo.APP_BUILD_DATE + " · 单文件绿色版";
         LayoutHeaderBar();
     }
 
@@ -706,6 +623,11 @@ public partial class MainForm
             curRight = btnTargetHistory.Left - 2;
         }
         bool hasClr = !string.IsNullOrEmpty(globalTargetName);
+        if (txtGlobalTarget != null)
+        {
+            txtGlobalTarget.BackColor = hasClr ? ThemePalette.WarningSoft : ThemePalette.InputBg;
+            txtGlobalTarget.ForeColor = ThemePalette.TextPrimary;
+        }
         int clrSpace = hasClr ? 26 : 0;
         if (btnTargetClear != null) btnTargetClear.SetBounds(curRight - 24, 12, 24, 25);
         curRight -= clrSpace;
@@ -723,6 +645,7 @@ public partial class MainForm
         }
 
         bool showTarget = (activeNavKey == "fav" || activeNavKey == "custom" || activeNavKey.StartsWith("data:", StringComparison.Ordinal));
+        rightEdge = LayoutToolActions(rightEdge);
         int titleMax = (showTarget && pref != null) ? Math.Max(110, pref.Left - 12) : Math.Max(160, rightEdge - 24);
         if (lblHeaderTitle != null) lblHeaderTitle.Width = titleMax;
         if (lblHeaderSub != null) lblHeaderSub.Width = titleMax;
@@ -734,14 +657,14 @@ public partial class MainForm
         if (favList == null || favList.Length == 0) return srvEntries;
         for (int i = 0; i < favList.Length; i++)
         {
-            string addr = AddrOf(favList[i]);
+            string addr = ServerListService.AddrOf(favList[i]);
             if (string.IsNullOrEmpty(addr)) continue;
             string[] parts = (favList[i] ?? "").Split('|');
             string alias = (parts.Length > 1) ? parts[1].Trim() : "";
             string real = (i < favName.Length && !string.IsNullOrEmpty(favName[i])) ? favName[i] : "";
             string title = !string.IsNullOrEmpty(alias)
-                ? (string.IsNullOrEmpty(real) ? alias : (alias + " · " + Shorten(real)))
-                : (string.IsNullOrEmpty(real) ? addr : Shorten(real));
+                ? (string.IsNullOrEmpty(real) ? alias : (alias + " · " + TextFile.Shorten(real)))
+                : (string.IsNullOrEmpty(real) ? addr : TextFile.Shorten(real));
             int pc = (i < favCount.Length) ? favCount[i] : -2;
             int mc = (i < favMax.Length) ? favMax[i] : 0;
             string cntTag = (pc >= 0 && mc > 0) ? (" (" + pc + "/" + mc + ")") : "";
@@ -753,7 +676,8 @@ public partial class MainForm
     string ResolveInitialOnlineServerAddr(List<OnlineServerEntry> srvEntries)
     {
         if (srvEntries == null || srvEntries.Count == 0) return "";
-        string initAddr = onlinePickerAddr;
+        string initAddr = !string.IsNullOrEmpty(timerResolvedAutoAddr) && srvEntries.Exists(s => s.Addr == timerResolvedAutoAddr)
+            ? timerResolvedAutoAddr : onlinePickerAddr;
         if (!string.IsNullOrEmpty(initAddr))
         {
             bool found = false;
@@ -809,7 +733,7 @@ public partial class MainForm
             },
             delegate(string rawName)
             {
-                CopyToClipboard("玩家昵称(引号)", QuoteTargetName(rawName));
+                CopyToClipboard("玩家昵称(引号)", ForceQuoteTargetName(rawName));
             },
             delegate(string nm, bool hideBots, int sortMode, string lastAddr)
             {
@@ -817,7 +741,8 @@ public partial class MainForm
                     || (onlinePickerHideBots != hideBots)
                     || (onlinePickerSortMode != sortMode)
                     || (onlinePickerAddr != (lastAddr ?? ""));
-                mySteamName = nm ?? "";
+                bool nameChanged = (mySteamName != (nm ?? ""));
+                SetGameNickname(nm);
                 onlinePickerHideBots = hideBots;
                 onlinePickerSortMode = sortMode;
                 onlinePickerAddr = lastAddr ?? "";
@@ -826,13 +751,20 @@ public partial class MainForm
                     SaveSettings();
                     SyncSettingsPageUi();
                 }
+                if (timerAutoSync && IsTimerAutoFollowMode())
+                {
+                    if (nameChanged) RefreshTimerAutoFollowServerAsync(true);
+                    else SyncTimerFromServerStatus(true);
+                }
             }))
         {
             dlg.ShowDialog(this);
         }
     }
 
-    void UpdateNavBadges()
+    internal string ActiveCustomTarget { get { return globalTargetName; } }
+
+    internal void UpdateNavBadges()
     {
         if (navRail == null) return;
         NavItem favIt = navRail.FindItem("fav");
@@ -843,7 +775,7 @@ public partial class MainForm
             if (dit != null) dit.BadgeCount = CountDataCommands(dataTabLists[i]);
         }
         NavItem custIt = navRail.FindItem("custom");
-        if (custIt != null) custIt.BadgeCount = cTitles.Length;
+        if (custIt != null) custIt.BadgeCount = cardStore.Count;
         navRail.Invalidate();
         UpdateHeaderBar();
     }
@@ -1004,10 +936,10 @@ public partial class MainForm
             }
         }
 
-        for (int ci = 0; ci < cTitles.Length; ci++)
+        for (int ci = 0; ci < cardStore.Count; ci++)
         {
-            string ct = cTitles[ci] ?? "";
-            string cx = (ci < cTexts.Length) ? (cTexts[ci] ?? "") : "";
+            string ct = cardStore[ci].Title ?? "";
+            string cx = cardStore[ci].Body;
             if (ct.Length == 0) continue;
             string pk = MakePinKey("自定义", ct);
             int rOrd;
@@ -1038,11 +970,11 @@ public partial class MainForm
         {
             int ik;
             string isrc;
-            if (ParseCustomBody(entry.Body, out ik, out isrc))
+            if (CustomBody.ParseCustomBody(entry.Body, out ik, out isrc))
             {
                 if (ik == 1)
-                    return (IsGifSource(isrc) ? "[本地GIF] " : "[本地图片] ") + System.IO.Path.GetFileName(isrc);
-                return (IsGifSource(isrc) ? "[GIF直链] " : "[图片直链] ") + isrc;
+                    return (ImageService.IsGifSource(isrc) ? "[本地GIF] " : "[本地图片] ") + System.IO.Path.GetFileName(isrc);
+                return (ImageService.IsGifSource(isrc) ? "[GIF直链] " : "[图片直链] ") + isrc;
             }
             return ApplyCustomTarget(entry.Body, globalTargetName);
         }
@@ -1124,7 +1056,7 @@ public partial class MainForm
 
     CommandPaletteForm activePalette;
 
-    void OpenCommandPalette(bool fromGlobalHotkey)
+    void OpenCommandPalette(bool fromGlobalHotkey, string initialSearch = null)
     {
         try
         {
@@ -1142,6 +1074,7 @@ public partial class MainForm
                 else
                 {
                     activePalette.Activate();
+                    if (initialSearch != null) activePalette.SearchCommands(initialSearch);
                 }
                 return;
             }
@@ -1166,7 +1099,7 @@ public partial class MainForm
                     },
                     OnCopyPlayerName = delegate(string rawName, bool quoted)
                     {
-                        if (quoted) CopyToClipboard("玩家昵称(引号)", QuoteTargetName(rawName));
+                        if (quoted) CopyToClipboard("玩家昵称(引号)", ForceQuoteTargetName(rawName));
                         else CopyToClipboard("玩家昵称", rawName);
                         if (fromGlobalHotkey && prevFg != IntPtr.Zero && prevFg != Handle)
                         {
@@ -1224,7 +1157,11 @@ public partial class MainForm
                     SyncSettingsPageUi();
                 },
                 fromGlobalHotkey,
-                playerCtx);
+                playerCtx, paletteExcluded, delegate(string excluded)
+                {
+                    paletteExcluded = excluded;
+                    SaveSettings();
+                });
             IntPtr palHandle = IntPtr.Zero;
             activePalette.HandleCreated += delegate { if (activePalette != null) palHandle = activePalette.Handle; };
             activePalette.FormClosed += delegate
@@ -1240,96 +1177,24 @@ public partial class MainForm
                 }
             };
             activePalette.Show(fromGlobalHotkey ? null : this);
+            if (initialSearch != null) activePalette.SearchCommands(initialSearch);
         }
         catch (Exception ex) { Native.Log("palette EX: " + ex.Message); }
     }
 
-    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    bool HandleAdminShortcut(Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.F) && activeNavKey.StartsWith("data:", StringComparison.Ordinal))
+        {
+            Control[] boxes = pageHost.Controls.Find("tableFilter", true);
+            foreach (Control c in boxes) if (c.Visible && c is TextBox) { c.Focus(); ((TextBox)c).SelectAll(); return true; }
+        }
         if (keyData == (Keys.Alt | Keys.K))
         {
             OpenCommandPalette(false);
             return true;
         }
-        return base.ProcessCmdKey(ref msg, keyData);
+        return false;
     }
 
-    void UpdateAdminStatusPills()
-    {
-        if (statusPillBar == null) return;
-        var pCross = statusPillBar.Find("cross");
-        if (pCross != null)
-        {
-            pCross.Text = overlay.Visible ? ("准星：" + Overlay.Styles[overlay.StyleIndex]) : "准星：关闭";
-            pCross.DotColor = overlay.Visible ? ThemePalette.Success : ThemePalette.TextMuted;
-        }
-        var pJoin = statusPillBar.Find("join");
-        if (pJoin != null)
-        {
-            if (autoOn)
-            {
-                if (slotWatchOn)
-                {
-                    bool inCd = (slotWatchCooldownUntilTicks > 0);
-                    pJoin.Text = inCd ? "自动进服：冷却保护" : "自动进服：蹲位中";
-                    pJoin.DotColor = inCd ? ThemePalette.Warning : ThemePalette.Accent;
-                }
-                else
-                {
-                    pJoin.Text = typingOn ? "古法挤服：发送中" : "古法挤服：回车中";
-                    pJoin.DotColor = ThemePalette.Danger;
-                }
-            }
-            else
-            {
-                int m = JoinModeIdx;
-                if (m == 3)
-                {
-                    pJoin.Text = "自动进服：" + (slotHasVip == 1 ? "有VIP" : "无VIP");
-                }
-                else
-                {
-                    string mn = (m == 0) ? "连按回车" : (m == 2 ? "多服轮询" : "单一IP");
-                    pJoin.Text = "古法挤服：" + mn;
-                }
-                pJoin.DotColor = ThemePalette.TextMuted;
-            }
-        }
-        var pTimer = statusPillBar.Find("timer");
-        if (pTimer != null)
-        {
-            string mm = CountdownOverlay.FormatMmSs(timerRemainSec);
-            pTimer.Text = timerRunning ? (timerPaused ? ("倒计时：" + mm + " (暂停)") : ("倒计时：" + mm)) : ("倒计时：" + mm);
-            pTimer.DotColor = timerRunning ? (timerPaused ? ThemePalette.Warning : ThemePalette.Accent) : ThemePalette.TextMuted;
-        }
-        var pHk = statusPillBar.Find("hk");
-        if (pHk != null)
-        {
-            if (hotkeysOff)
-            {
-                pHk.Text = "热键：已关闭";
-                pHk.DotColor = ThemePalette.Warning;
-            }
-            else if (HotkeysOk())
-            {
-                pHk.Text = "热键：正常";
-                pHk.DotColor = ThemePalette.Success;
-            }
-            else
-            {
-                pHk.Text = "热键：部分冲突";
-                pHk.DotColor = ThemePalette.Danger;
-            }
-        }
-        var pTheme = statusPillBar.Find("theme");
-        if (pTheme != null)
-        {
-            if (themeMode == 0) pTheme.Text = IsDark ? "跟随系统(暗)" : "跟随系统(亮)";
-            else if (themeMode == 1) pTheme.Text = "夜间深色";
-            else pTheme.Text = "护眼浅色";
-            pTheme.DotColor = ThemePalette.Accent;
-        }
-        statusPillBar.Invalidate();
-    }
 }
-#endif

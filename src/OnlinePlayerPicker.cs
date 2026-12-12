@@ -1,4 +1,3 @@
-#if ADMIN_EDITION
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -6,48 +5,6 @@ using System.Drawing.Drawing2D;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-
-public class A2SPlayerInfo
-{
-    public string Name = "";
-    public int Score = 0;
-    public int DurationSec = 0;
-    public PinyinTitle NamePinyin;
-    public bool IsBot = false;
-
-    public static bool DetectBotName(string name)
-    {
-        if (string.IsNullOrEmpty(name)) return false;
-        string s = name.Trim();
-        if (!s.StartsWith("Bot", StringComparison.OrdinalIgnoreCase) || s.Length <= 3) return false;
-        for (int i = 3; i < s.Length; i++)
-            if (!char.IsDigit(s[i])) return false;
-        return true;
-    }
-
-    public static string FormatDuration(int sec)
-    {
-        if (sec < 60) return "刚进服";
-        if (sec < 3600) return (sec / 60) + "m";
-        int h = sec / 3600;
-        int m = (sec % 3600) / 60;
-        return h + "h" + m + "m";
-    }
-}
-
-public class OnlinePlayerCache
-{
-    public List<A2SPlayerInfo> Players = new List<A2SPlayerInfo>();
-    public int PingMs = -1;
-    public DateTime FetchedAt = DateTime.MinValue;
-    public string DisplayServerName = "";
-}
-
-public class OnlineServerEntry
-{
-    public string Addr = "";
-    public string Label = "";
-}
 
 internal sealed class OnlinePlayerListView : Control
 {
@@ -116,7 +73,7 @@ internal sealed class OnlinePlayerListView : Control
         Items = list ?? new List<A2SPlayerInfo>();
         if (Items.Count == 0) SelectedIndex = -1;
         else if (preferIndex >= 0 && preferIndex < Items.Count) SelectedIndex = preferIndex;
-        else SelectedIndex = 0;
+        else SelectedIndex = -1;
         scrollOffset = Math.Max(0, Math.Min(MaxScroll, scrollOffset));
         EnsureVisible(SelectedIndex);
         Invalidate();
@@ -477,6 +434,7 @@ public class OnlinePlayerPickerForm : Form
     bool suppressServerChange = false;
     bool suppressPrefEvent = false;
     int querySeq = 0;
+    internal static readonly string[] SortLabels = { "最新进服", "在线最久", "按昵称排序" };
 
     Font fReg, fBold, fSmall;
 
@@ -572,7 +530,7 @@ public class OnlinePlayerPickerForm : Form
         pnlTop.Controls.Add(btnRefresh);
 
         btnLocate = new Button();
-        btnLocate.Text = "查找我在哪个服";
+        btnLocate.Text = "查找我所在的服务器";
         btnLocate.SetBounds(426, 9, 140, 26);
         btnLocate.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         StyleBtn(btnLocate, true);
@@ -629,7 +587,7 @@ public class OnlinePlayerPickerForm : Form
 
         cmbSort = new ThemedComboBox();
         cmbSort.DropDownStyle = ComboBoxStyle.DropDownList;
-        cmbSort.Items.AddRange(new object[] { "最新进服", "在线最久", "按名称" });
+        cmbSort.Items.AddRange(SortLabels);
         cmbSort.SelectedIndex = Math.Max(0, Math.Min(2, initialSortMode));
         cmbSort.SetBounds(406, 42, 160, 26);
         cmbSort.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -648,7 +606,7 @@ public class OnlinePlayerPickerForm : Form
         txtSearch.SetBounds(12, 75, 318, 25);
         txtSearch.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         new TextBoxFrame(txtSearch);
-        txtSearch.HandleCreated += delegate { Native.SetCueBanner(txtSearch.Handle, "搜索玩家名 | 支持拼音 | 特殊符号可直接滚动选"); };
+        txtSearch.HandleCreated += delegate { Native.SetCueBanner(txtSearch.Handle, "搜索昵称或拼音 · F5 刷新"); };
         txtSearch.TextChanged += delegate { ApplyFilterAndSort(); };
         Shown += delegate { if (txtSearch != null && !txtSearch.IsDisposed) txtSearch.Focus(); };
         pnlTop.Controls.Add(txtSearch);
@@ -684,7 +642,8 @@ public class OnlinePlayerPickerForm : Form
         };
 
         lblBottomHint = new Label();
-        lblBottomHint.Text = "双击或回车设为目标 · Ctrl+C 复制昵称 · 右键更多";
+        lblBottomHint.Text = "双击或按 Enter 设为目标";
+        lblBottomHint.UseMnemonic = false;
         lblBottomHint.Font = fSmall;
         lblBottomHint.ForeColor = ThemePalette.TextMuted;
         lblBottomHint.TextAlign = ContentAlignment.MiddleLeft;
@@ -694,7 +653,7 @@ public class OnlinePlayerPickerForm : Form
         pnlBot.Controls.Add(lblBottomHint);
 
         btnResetSelf = new Button();
-        btnResetSelf.Text = "重置为 ^";
+        btnResetSelf.Text = "恢复自己";
         btnResetSelf.SetBounds(264, 9, 82, 28);
         btnResetSelf.Anchor = AnchorStyles.Right | AnchorStyles.Top;
         StyleBtn(btnResetSelf, false);
@@ -829,6 +788,7 @@ public class OnlinePlayerPickerForm : Form
     void UpdateBottomButtons()
     {
         bool has = (listView != null && listView.SelectedPlayer != null);
+        if (lblBottomHint != null) lblBottomHint.Text = has ? "已选：" + listView.SelectedPlayer.Name : "双击或按 Enter 设为目标";
         if (btnSetTarget != null) btnSetTarget.Enabled = has;
         if (btnCopyRaw != null) btnCopyRaw.Enabled = has;
     }
@@ -899,6 +859,20 @@ public class OnlinePlayerPickerForm : Form
         return result;
     }
 
+    internal static int RestorePlayerSelection(List<A2SPlayerInfo> shown, A2SPlayerInfo previous)
+    {
+        if (previous == null) return shown.Count == 1 ? 0 : -1;
+        int same = shown.IndexOf(previous);
+        if (same >= 0) return same;
+        for (int i = 0; i < shown.Count; i++)
+        {
+            if (shown[i].Name != previous.Name) continue;
+            if (same >= 0) return -1;
+            same = i;
+        }
+        return same;
+    }
+
     void ApplyFilterAndSort()
     {
         bool hideBots = chkHideBots == null || chkHideBots.Checked;
@@ -916,24 +890,30 @@ public class OnlinePlayerPickerForm : Form
                 ? (shown.Count + " / " + totalNonBot + " 人")
                 : (shown.Count + " / " + currentRawPlayers.Count + " 人");
         }
-        if (listView != null) listView.SetItems(shown, 0);
+        if (listView != null) listView.SetItems(shown, RestorePlayerSelection(shown, listView.SelectedPlayer));
         UpdateBottomButtons();
     }
 
     void LoadServerPlayersAsync(string addr, bool forceRefresh)
     {
         if (string.IsNullOrEmpty(addr)) return;
+        int seq = ++querySeq;
+        if (!forceRefresh)
+        {
+            currentRawPlayers = new List<A2SPlayerInfo>();
+            ApplyFilterAndSort();
+        }
         OnlinePlayerCache cached;
         if (!forceRefresh && cache.TryGetValue(addr, out cached)
             && (DateTime.Now - cached.FetchedAt).TotalSeconds < 15.0)
         {
             currentRawPlayers = cached.Players ?? new List<A2SPlayerInfo>();
+            btnRefresh.Enabled = btnLocate.Enabled = true;
             lblState.Text = cached.PingMs > 0 ? ("缓存 · " + cached.PingMs + "ms") : "已缓存";
             ApplyFilterAndSort();
             return;
         }
 
-        int seq = ++querySeq;
         lblState.Text = "正在查询…";
         btnRefresh.Enabled = false;
         btnLocate.Enabled = false;
@@ -945,18 +925,17 @@ public class OnlinePlayerPickerForm : Form
             bool ok = false;
             int ping = -1;
             List<A2SPlayerInfo> players = new List<A2SPlayerInfo>();
-            if (MainForm.ParseHostPort(addr, out host, out port))
-                ok = MainForm.A2SPlayersQuery(host, port, 1800, out players, out ping);
+            if (ServerListService.ParseHostPort(addr, out host, out port))
+                ok = ServerQueryService.A2SPlayersQuery(host, port, 1800, out players, out ping);
 
             if (IsDisposed) return;
             try
             {
                 BeginInvoke(new Action(delegate
                 {
-                    if (IsDisposed) return;
+                    if (IsDisposed || seq != querySeq || currentAddr != addr) return;
                     btnRefresh.Enabled = true;
                     btnLocate.Enabled = true;
-                    if (seq != querySeq) return;
                     if (!ok)
                     {
                         currentRawPlayers = new List<A2SPlayerInfo>();
@@ -971,7 +950,7 @@ public class OnlinePlayerPickerForm : Form
                         FetchedAt = DateTime.Now
                     };
                     currentRawPlayers = players;
-                    lblState.Text = ping > 0 ? (ping + "ms · 刚刚") : "刚刚更新";
+                    lblState.Text = players.Count == 0 ? "暂无在线玩家" : ping > 0 ? (ping + " ms · 已更新") : "刚刚更新";
                     ApplyFilterAndSort();
                 }));
             }
@@ -1000,53 +979,17 @@ public class OnlinePlayerPickerForm : Form
         Task.Run(delegate
         {
             int n = snapshot.Count;
-            var results = new OnlinePlayerCache[n];
-            using (var gate = new SemaphoreSlim(8, 8))
-            using (var done = new CountdownEvent(n))
-            {
-                for (int i = 0; i < n; i++)
-                {
-                    int ix = i;
-                    ThreadPool.QueueUserWorkItem(delegate
-                    {
-                        try
-                        {
-                            gate.Wait();
-                            try
-                            {
-                                string host;
-                                int port;
-                                List<A2SPlayerInfo> plist;
-                                int ping;
-                                if (MainForm.ParseHostPort(snapshot[ix].Addr, out host, out port)
-                                    && MainForm.A2SPlayersQuery(host, port, 1400, out plist, out ping))
-                                {
-                                    results[ix] = new OnlinePlayerCache
-                                    {
-                                        Players = plist,
-                                        PingMs = ping,
-                                        FetchedAt = DateTime.Now
-                                    };
-                                }
-                            }
-                            finally { try { gate.Release(); } catch { } }
-                        }
-                        catch { }
-                        finally { try { done.Signal(); } catch { } }
-                    });
-                }
-                done.Wait(4500);
-            }
+            var results = ServerQueryService.QueryPlayerBatch(snapshot);
 
             if (IsDisposed) return;
             try
             {
                 BeginInvoke(new Action(delegate
                 {
-                    if (IsDisposed) return;
+                    if (IsDisposed || seq != querySeq) return;
                     btnRefresh.Enabled = true;
                     btnLocate.Enabled = true;
-                    if (seq != querySeq) return;
+                    if (target != txtMyName.Text.Trim()) { lblState.Text = "昵称已更改，请重新查找"; return; }
 
                     int onlineResponded = 0;
                     int exactIdx = -1;
@@ -1080,13 +1023,14 @@ public class OnlinePlayerPickerForm : Form
                         suppressServerChange = false;
                         currentAddr = snapshot[foundIdx].Addr;
                         NotifyPrefs();
+                        listView.SelectedIndex = -1;
                         currentRawPlayers = results[foundIdx].Players;
-                        lblState.Text = "已找到所在服 · " + results[foundIdx].PingMs + "ms";
+                        lblState.Text = exactIdx >= 0 ? "已找到所在服务器" : "昵称部分匹配，请确认";
                         ApplyFilterAndSort();
                     }
                     else
                     {
-                        lblState.Text = "查了 " + onlineResponded + " 个服，没找到“" + target + "”";
+                        lblState.Text = onlineResponded == 0 ? "服务器均未响应" : "未找到 · " + onlineResponded + " 台响应";
                     }
                 }));
             }
@@ -1142,6 +1086,8 @@ public class OnlinePlayerPickerForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.F5) { btnRefresh.PerformClick(); return true; }
+        if (keyData == (Keys.Control | Keys.F)) { txtSearch.Focus(); txtSearch.SelectAll(); return true; }
         if (keyData == Keys.Escape)
         {
             if (txtSearch != null && txtSearch.Focused && !string.IsNullOrEmpty(txtSearch.Text))
@@ -1190,4 +1136,3 @@ public class OnlinePlayerPickerForm : Form
         base.Dispose(disposing);
     }
 }
-#endif

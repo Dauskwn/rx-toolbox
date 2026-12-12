@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$OutName = "",   # 可选：指定产物文件名（默认 Admin=dist\Rx工具箱.exe，Player=dist\player\Rx工具箱.exe）
     [ValidateSet("Admin", "Player")]
     [string]$Edition = "Admin"
@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
-$isAdmin = ($Edition -eq "Admin")
+$isAdmin = $true
 
 $verFile = Join-Path $root "VERSION"
 if (-not (Test-Path $verFile)) { throw "找不到 VERSION" }
@@ -23,20 +23,23 @@ foreach ($c in @(
 }
 if (-not $csc) { throw "未找到 csc.exe" }
 
-$adminOnlyFiles = @("MainForm.Data.cs", "MainForm.DataBackup.cs", "MainForm.DevHub.cs", "CommandPalette.cs", "MainForm.Navigation.cs", "OnlinePlayerPicker.cs")
-$srcFiles = Get-ChildItem (Join-Path $root "src") -Filter *.cs | Where-Object {
-    $isAdmin -or ($adminOnlyFiles -notcontains $_.Name)
-} | Sort-Object Name | ForEach-Object { $_.FullName }
-if (-not $srcFiles -or $srcFiles.Count -eq 0) { throw "未找到 src\*.cs 源码文件" }
+$srcDir = Join-Path $root 'src'
+$manifest = Get-Content (Join-Path $PSScriptRoot 'sources.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$all = @($manifest.shared) + @($manifest.admin) + @($manifest.player)
+$actual = @(Get-ChildItem $srcDir -Recurse -File -Filter *.cs | ForEach-Object {
+    [IO.Path]::GetRelativePath($srcDir, $_.FullName).Replace('\','/')
+})
+$diff = Compare-Object $actual $all -CaseSensitive
+if ($diff) { throw "源码清单不一致，请更新 build/sources.json：$($diff.InputObject -join ', ')" }
+$srcFiles = @((@($manifest.shared) + @($manifest.$Edition)) | Sort-Object | ForEach-Object { Join-Path $srcDir $_ })
 $prog = Join-Path $root "build\program.cs"
 $icon = Join-Path $root "rx.ico"
 
 # 数据改成运行时读 phrases.json，不再需要 data.cs
 
 $dist = Join-Path $root "dist"
-$outDir = if ($isAdmin) { $dist } else { Join-Path $dist "player" }
+$outDir = $dist
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
-Get-ChildItem $outDir -Filter *.exe -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
 $args0 = @(
     "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/utf8output",
