@@ -14,10 +14,10 @@ public partial class MainForm
 
     RxSegmentedControl segSettingsTheme;
     CheckBox chkSettingsNavCollapsed;
+    TextBox txtSettingsMySteam;
 #if ADMIN_EDITION
     RxSegmentedControl segSettingsPaletteDock;
     NumericUpDown nSettingsPaletteOpacity;
-    TextBox txtSettingsMySteam;
     CheckBox chkSettingsHideBots;
     ThemedComboBox cmbSettingsOnlineSort;
 #endif
@@ -34,10 +34,8 @@ public partial class MainForm
     Button btnSettingsClearLog;
     Button btnSettingsOpenDir;
     Label lblSettingsLogInfo;
-#if ADMIN_EDITION
     System.Windows.Forms.Timer settingsSaveTimer;
     bool settingsMySteamDirty = false;
-#endif
     bool suppressSettingsUi = false;
 
     internal static int ModeToSettingsThemeIndex(int mode)
@@ -62,7 +60,6 @@ public partial class MainForm
         return string.Format("{0:F2} MB", bytes / (1024.0 * 1024.0));
     }
 
-#if ADMIN_EDITION
     void ScheduleSettingsDeferredSave()
     {
         settingsMySteamDirty = true;
@@ -93,7 +90,6 @@ public partial class MainForm
             SaveSettings();
         }
     }
-#endif
 
     Panel BuildSettingsPage()
     {
@@ -323,6 +319,8 @@ public partial class MainForm
         {
             if (suppressSettingsUi || suppressSettingsSave) return;
             FlushSettingsDeferredSave();
+            if (timerAutoSync && IsTimerAutoFollowMode() && !string.IsNullOrWhiteSpace(mySteamName))
+                RefreshTimerAutoFollowServerAsync(true);
         };
         cardSearch.Controls.Add(txtSettingsMySteam);
 
@@ -365,6 +363,41 @@ public partial class MainForm
             SaveSettings();
         };
         cardSearch.Controls.Add(cmbSettingsOnlineSort);
+#else
+        // 2. 玩家身份与自动倒计时
+        Panel cardPlayerId = makeCard("玩家身份与自动倒计时", "填写你的游戏内昵称后，自动倒计时可自动识别你所在的服务器", 88);
+
+        var lblSteam = new Label();
+        lblSteam.Text = "我的游戏昵称：";
+        lblSteam.Font = fBody;
+        lblSteam.ForeColor = cBody;
+        lblSteam.BackColor = Color.Transparent;
+        lblSteam.SetBounds(16, 48, 122, 22);
+        lblSteam.UseMnemonic = false;
+        cardPlayerId.Controls.Add(lblSteam);
+
+        txtSettingsMySteam = new TextBox();
+        txtSettingsMySteam.Font = fBody;
+        txtSettingsMySteam.SetBounds(140, 44, 240, 25);
+        txtSettingsMySteam.Text = mySteamName ?? "";
+        txtSettingsMySteam.HandleCreated += delegate
+        {
+            try { Native.SetCueBanner(txtSettingsMySteam.Handle, "填你的游戏名，开启自动倒计时时会自动查找你所在服"); } catch { }
+        };
+        txtSettingsMySteam.TextChanged += delegate
+        {
+            if (suppressSettingsUi || suppressSettingsSave) return;
+            mySteamName = (txtSettingsMySteam.Text ?? "").Trim();
+            ScheduleSettingsDeferredSave();
+        };
+        txtSettingsMySteam.Leave += delegate
+        {
+            if (suppressSettingsUi || suppressSettingsSave) return;
+            FlushSettingsDeferredSave();
+            if (timerAutoSync && IsTimerAutoFollowMode() && !string.IsNullOrWhiteSpace(mySteamName))
+                RefreshTimerAutoFollowServerAsync(true);
+        };
+        cardPlayerId.Controls.Add(txtSettingsMySteam);
 #endif
 
         // 3. 全局热键
@@ -645,10 +678,8 @@ public partial class MainForm
             lblSettingsThemeHint.Width = Math.Max(140, cardW - 392);
         if (chkCloseToTray != null)
             chkCloseToTray.Width = Math.Max(400, cardW - 32);
-#if ADMIN_EDITION
         if (txtSettingsMySteam != null)
             txtSettingsMySteam.Width = Math.Max(200, cardW - 156);
-#endif
         if (btnSettingsHotkeys != null)
             btnSettingsHotkeys.Left = Math.Max(420, cardW - 130);
         if (chkSettingsHotkeysOff != null && btnSettingsHotkeys != null)
@@ -691,13 +722,13 @@ public partial class MainForm
             if (chkCloseToTray != null)
                 chkCloseToTray.Checked = closeToTrayOn;
 
+            if (txtSettingsMySteam != null && txtSettingsMySteam.Text != (mySteamName ?? ""))
+                txtSettingsMySteam.Text = mySteamName ?? "";
 #if ADMIN_EDITION
             if (segSettingsPaletteDock != null)
                 segSettingsPaletteDock.SetSelectedSilent(CommandPaletteForm.NormalizeDockMode(paletteDockMode));
             if (nSettingsPaletteOpacity != null)
                 nSettingsPaletteOpacity.Value = CommandPaletteForm.ClampOpacityPct(paletteOpacityPct);
-            if (txtSettingsMySteam != null && txtSettingsMySteam.Text != (mySteamName ?? ""))
-                txtSettingsMySteam.Text = mySteamName ?? "";
             if (chkSettingsHideBots != null)
                 chkSettingsHideBots.Checked = onlinePickerHideBots;
             if (cmbSettingsOnlineSort != null)

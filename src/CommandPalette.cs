@@ -1533,20 +1533,20 @@ public class CommandPaletteForm : Form
         var miCopy = new ToolStripMenuItem("复制昵称");
         miCopy.Click += delegate
         {
-            menuTriggeredPaletteClose = true;
-            Close();
             if (playerCtx != null && playerCtx.OnCopyPlayerName != null)
                 playerCtx.OnCopyPlayerName(nm, false);
+            menuTriggeredPaletteClose = true;
+            Close();
         };
         menu.Items.Add(miCopy);
 
         var miQuote = new ToolStripMenuItem("复制昵称（带引号）");
         miQuote.Click += delegate
         {
-            menuTriggeredPaletteClose = true;
-            Close();
             if (playerCtx != null && playerCtx.OnCopyPlayerName != null)
                 playerCtx.OnCopyPlayerName(nm, true);
+            menuTriggeredPaletteClose = true;
+            Close();
         };
         menu.Items.Add(miQuote);
 

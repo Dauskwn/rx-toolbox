@@ -809,7 +809,7 @@ public partial class MainForm
             },
             delegate(string rawName)
             {
-                CopyToClipboard("玩家昵称(引号)", QuoteTargetName(rawName));
+                CopyToClipboard("玩家昵称(引号)", ForceQuoteTargetName(rawName));
             },
             delegate(string nm, bool hideBots, int sortMode, string lastAddr)
             {
@@ -817,14 +817,22 @@ public partial class MainForm
                     || (onlinePickerHideBots != hideBots)
                     || (onlinePickerSortMode != sortMode)
                     || (onlinePickerAddr != (lastAddr ?? ""));
+                bool nameChanged = (mySteamName != (nm ?? ""));
                 mySteamName = nm ?? "";
                 onlinePickerHideBots = hideBots;
                 onlinePickerSortMode = sortMode;
                 onlinePickerAddr = lastAddr ?? "";
+                if (!string.IsNullOrEmpty(onlinePickerAddr))
+                    timerResolvedAutoAddr = onlinePickerAddr;
                 if (dirty)
                 {
                     SaveSettings();
                     SyncSettingsPageUi();
+                }
+                if (timerAutoSync && IsTimerAutoFollowMode())
+                {
+                    if (nameChanged) RefreshTimerAutoFollowServerAsync(true);
+                    else SyncTimerFromServerStatus(true);
                 }
             }))
         {
@@ -1166,7 +1174,7 @@ public partial class MainForm
                     },
                     OnCopyPlayerName = delegate(string rawName, bool quoted)
                     {
-                        if (quoted) CopyToClipboard("玩家昵称(引号)", QuoteTargetName(rawName));
+                        if (quoted) CopyToClipboard("玩家昵称(引号)", ForceQuoteTargetName(rawName));
                         else CopyToClipboard("玩家昵称", rawName);
                         if (fromGlobalHotkey && prevFg != IntPtr.Zero && prevFg != Handle)
                         {
@@ -1299,8 +1307,16 @@ public partial class MainForm
         if (pTimer != null)
         {
             string mm = CountdownOverlay.FormatMmSs(timerRemainSec);
-            pTimer.Text = timerRunning ? (timerPaused ? ("倒计时：" + mm + " (暂停)") : ("倒计时：" + mm)) : ("倒计时：" + mm);
-            pTimer.DotColor = timerRunning ? (timerPaused ? ThemePalette.Warning : ThemePalette.Accent) : ThemePalette.TextMuted;
+            if (timerAutoSync)
+            {
+                pTimer.Text = "自动倒计时：" + mm;
+                pTimer.DotColor = ThemePalette.Accent;
+            }
+            else
+            {
+                pTimer.Text = timerRunning ? (timerPaused ? ("倒计时：" + mm + " (暂停)") : ("倒计时：" + mm)) : ("倒计时：" + mm);
+                pTimer.DotColor = timerRunning ? (timerPaused ? ThemePalette.Warning : ThemePalette.Accent) : ThemePalette.TextMuted;
+            }
         }
         var pHk = statusPillBar.Find("hk");
         if (pHk != null)

@@ -1277,6 +1277,16 @@ public partial class MainForm
         return idTxt;
     }
 
+    // 右键「复制带引号昵称」专用：无论是否含空格或分号，一律包裹双引号
+    internal static string ForceQuoteTargetName(string idText)
+    {
+        string idTxt = (idText ?? "").Trim();
+        if (idTxt.Length == 0) return "";
+        if (idTxt.StartsWith("\"") && idTxt.EndsWith("\"") && idTxt.Length >= 2)
+            return idTxt;
+        return "\"" + idTxt + "\"";
+    }
+
     // 把命令里的 ^ 换成目标玩家名；名字带空格/分号自动加引号
     static string ApplyTargetName(string raw, string idText)
     {
