@@ -421,7 +421,8 @@ public static class PinyinHelper
 
 public class PaletteEntry
 {
-    public string PinKey;       // 唯一键：SourceTab + "\u0001" + Title
+    public string PinKey;       // 由来源页提供，重名条目带分类与原指令标识
+    internal string CardId;
     public string SourceTab;
     public string Title;
     public string Body;
@@ -430,6 +431,8 @@ public class PaletteEntry
     public string Note;
     public string TitlePy;
     public PinyinTitle TitlePinyin;
+    public string Alias = "";
+    public PinyinTitle AliasPinyin;
     public bool IsCustom;
     public bool IsPinned;
     public int RecentOrder;     // 0=最近第1条, -1=非最近
@@ -1051,6 +1054,8 @@ public class CommandPaletteForm : Form
                     int best = 0;
                     if (e.Title.IndexOf(kw, StringComparison.OrdinalIgnoreCase) == 0) best = 120;
                     else if (e.Title.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) best = 90;
+                    else if (!string.IsNullOrEmpty(e.Alias) && e.Alias.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) best = 85;
+                    else if (e.AliasPinyin != null && PinyinHelper.Matches(e.AliasPinyin, kw)) best = 65;
                     else
                     {
                         PinyinTitle pt = e.TitlePinyin ?? (e.TitlePinyin = PinyinHelper.BuildTitle(e.Title));
@@ -2110,7 +2115,7 @@ public class CommandPaletteForm : Form
                     int noteW = rowRc.Right - noteX - 10;
                     if (noteW >= 56)
                     {
-                        TextRenderer.DrawText(g, "· " + item.Note, fFooter, new Rectangle(noteX, chipRc.Y, noteW, chipRc.Height),
+                        TextRenderer.DrawText(g, "| " + item.Note, fFooter, new Rectangle(noteX, chipRc.Y, noteW, chipRc.Height),
                             ThemePalette.TextMuted,
                             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
                     }
@@ -2142,7 +2147,7 @@ public class CommandPaletteForm : Form
                 int tx = badgeRc.Right + 10;
                 int tw = Math.Max(60, chipRc.Left - tx - 10);
                 string titleLine = item.Title;
-                if (!string.IsNullOrEmpty(item.Note)) titleLine += "  ·  " + item.Note;
+                if (!string.IsNullOrEmpty(item.Note)) titleLine += " | " + item.Note;
                 TextRenderer.DrawText(g, titleLine, fTitle, new Rectangle(tx, rowRc.Y, tw, rowRc.Height),
                     sel ? ThemePalette.AccentSoftFg : ThemePalette.TextPrimary,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);

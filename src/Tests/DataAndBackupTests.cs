@@ -18,8 +18,96 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
+    static void TestSoundBackup(Action<string, bool, string> chk, string tmpDir)
+    {
+        string src = Path.Combine(tmpDir, "sound-src"), dst = Path.Combine(tmpDir, "sound-dst");
+        Directory.CreateDirectory(src);
+        string archive = Path.Combine(tmpDir, "sound.rxbak"), err, created, version, kind, note;
+        byte[] wave = Convert.FromBase64String("UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA==");
+        string id = JoinAlerts.StoreWave(src, wave);
+        string ini = "JoinConnectSound=" + id + "\r\nJoinRoundSound=" + id;
+        File.WriteAllText(Path.Combine(src, "settings.ini"), ini);
+        File.WriteAllText(Path.Combine(src, "sounds", "unused.wav"), "unused");
+        var files = new Dictionary<string, byte[]>();
+        bool packed = CreateBackupArchiveToFile(archive, src, "", "", "manual", "", out err)
+            && ParseBackupArchive(archive, out created, out version, out kind, out note, out files, out err);
+        chk("提示音仅打包引用并去重", packed && files.Count == 2 && files.ContainsKey(SoundAsset + id), err);
+        File.Delete(Path.Combine(src, "sounds", id + ".wav"));
+        Dictionary<string, byte[]> fallback;
+        chk("缺音手动备份中止，自动保护回退系统音", !CreateBackupArchiveToFile(archive, src, "", "", "manual", "", out err)
+            && CreateBackupArchiveToFile(archive, src, "", "", "auto", "", out err)
+            && ParseBackupArchive(archive, out created, out version, out kind, out note, out fallback, out err)
+            && note.Contains("系统音") && Encoding.UTF8.GetString(fallback["settings.ini"]) == ini.Replace(id, "system"), err);
+        string target = Path.Combine(dst, "settings.ini");
+        chk("不选设置不落地提示音", RestoreBackupFiles(dst, files, false, false, false, false, false, false, out err)
+            && !Directory.Exists(Path.Combine(dst, "sounds")), err);
+        chk("提示音跨目录还原", packed && RestoreBackupFiles(dst, files, false, false, false, true, false, false, out err)
+            && File.ReadAllText(target) == ini && Sha256Bytes(JoinAlerts.StoredWave(dst, id)) == id, err);
+        Directory.CreateDirectory(dst);
+        File.WriteAllText(target, "original");
+        files.Remove(SoundAsset + id);
+        chk("提示音缺失拒绝复用目标目录文件", !RestoreBackupFiles(dst, files, false, false, false, true, false, false, out err), err);
+        wave[44] ^= 1;
+        files[SoundAsset + id] = wave;
+        chk("提示音哈希不符拒绝还原", !RestoreBackupFiles(dst, files, false, false, false, true, false, false, out err), err);
+        wave[20] = 3;
+        string bad = Sha256Bytes(wave);
+        files[SoundAsset + bad] = wave;
+        files["settings.ini"] = Encoding.UTF8.GetBytes(ini.Replace(id, bad));
+        chk("哈希正确但非 PCM 拒绝还原，保留原设置", !RestoreBackupFiles(dst, files, false, false, false, true, false, false, out err)
+            && File.ReadAllText(target) == "original" && !File.Exists(Path.Combine(dst, "sounds", bad + ".wav")), err);
+    }
+
+    static void TestPersonalNotes(Action<string, bool, string> chk, string tmpDir)
+    {
+        string root = Path.Combine(tmpDir, "notes-test"), target = Path.Combine(tmpDir, "notes-restored");
+        Directory.CreateDirectory(root);
+        string first = PersonalNotes.Key("模型表", "组甲", "示例", "demo"), second = PersonalNotes.Key("模型表", "组乙", "示例", "demo");
+        var notes = new PersonalNotes(root);
+        chk("个人备注按分类隔离，重启可读", notes.Save(first, "星河", "原文不变", "已验证") && new PersonalNotes(root).Get(first).Alias == "星河" && notes.Get(second) == null, "");
+        chk("旧别名合并为可搜索备注，注解与状态以竖线分隔",
+            WithPersonalNote("原注解", notes.Get(first)) == "原注解 | 星河 | 原文不变 | 已验证"
+            && JoinNote("demo", WithPersonalNote("", null)) == "demo", "");
+        var single = new PersonalNote { Alias = "", Note = "机器人", Status = "" };
+        chk("单备注无冗余标签，支持全拼和首字母", WithPersonalNote("", single) == "机器人"
+            && PinyinHelper.MatchScore(PersonalText(single), "jiqiren") > 0
+            && PinyinHelper.MatchScore(PersonalText(single), "jqr") > 0, "");
+        var stale = new PersonalNotes(root);
+        chk("手动关联旧备注，拒绝旧快照覆盖", notes.Save(second,"星河","保留","已验证", first) && notes.Get(first) == null
+            && !stale.Save(first,"旧数据","","") && new PersonalNotes(root).Get(second).Note == "保留", "");
+        string archive = Path.Combine(tmpDir,"notes.rxbak"), err, created, ver, kind, note;
+        var files = new Dictionary<string, byte[]>();
+        bool ok = CreateBackupArchiveToFile(archive, root, "", "", "manual", "", out err)
+            && ParseBackupArchive(archive, out created, out ver, out kind, out note, out files, out err)
+            && RestoreBackupFiles(target, files, false,false,false,false,false,false,out err,false,true);
+        chk("个人备注可单独备份还原", ok && new PersonalNotes(target).Get(second).Status == "已验证", err);
+        files[PersonalNotes.FileName] = Encoding.UTF8.GetBytes("broken");
+        chk("损坏备注拒绝覆盖已有数据", ok && !RestoreBackupFiles(target, files, false,false,false,false,false,false,out err,false,true)
+            && new PersonalNotes(target).Get(second).Alias == "星河", "");
+        string summary;
+        string[] a = { DevJoinItem("例甲","demo","alt","","原注解"), DevJoinItem("例乙","two","","","") };
+        string diff = BuildTableDiffPreview(a, new[] { DevJoinItem("例甲","demo","newalt","","新注解"), a[1] }, out summary);
+        chk("差异保留备用指令和注解原文", diff.Contains("前 · 备用指令：alt") && diff.Contains("后 · 备用指令：newalt") && diff.Contains("原注解") && diff.Contains("新注解"), "");
+        BuildTableDiffPreview(a, new[] { a[1], a[0] }, out summary);
+        chk("仅排序不会报为新增或删除", summary == "仅排序变化", summary);
+    }
+
     static void TestDataAndBackup(Action<string, bool, string> chk, string tmpDir)
     {
+        TestPersonalNotes(chk, tmpDir);
+        TestSoundBackup(chk, tmpDir);
+        string sampleGallery = Path.Combine(tmpDir, "model-lookup.html");
+        string previewData = "UklGRjoAAABXRUJQVlA4IC4AAADQAQCdASoCAAEAAUAmJaACdLoB+AADsAD+82mX/mwIGaH0wf+mkeNI8aR8poAA";
+        File.WriteAllText(sampleGallery, "<script id=\"models\" type=\"application/json\">["
+            + "{\"group\":\"甲\",\"path\":\"models/Test.mdl\",\"pic\":\"\"},"
+            + "{\"group\":\"乙\",\"path\":\"models/test.mdl\",\"pic\":\"" + previewData + "\"}]</script>");
+        var gallery = GalleryIndex.Load(sampleGallery);
+        const string modelCommand = @"!setmodel ^ models\TEST.mdl";
+        chk("图鉴跨分类同路径复用原图，拒绝异常路径及不支持的命令", gallery.HasImage(modelCommand)
+            && Convert.ToBase64String(gallery.ReadImage(modelCommand)) == previewData && !gallery.SupportsLinks
+            && GalleryIndex.Key("!setmodel ^ models/../test.mdl") == "" && GalleryIndex.Key("!other ^ models/test.mdl") == "", "");
+        File.AppendAllText(sampleGallery, "<script>function locateModel(){}</script>");
+        chk("图鉴更新后旧索引失效，新版支持按条目定位", gallery.ReadImage(modelCommand) == null && GalleryIndex.Load(sampleGallery).SupportsLinks, "");
         // ---- 分类折叠列表（独立说明条兼容 / 大类嵌套 / 键盘跳过 / 切档保留） ----
         using (var wl = new WrapList())
         {
@@ -117,6 +205,17 @@ public partial class MainForm
                 && !wl.IsInfoBanner(1) && wl.IsCollapsible(1)
                 && !wl.IsInfoBanner(2)
                 && !wl.IsInfoBanner(6) && wl.IsCollapsible(6), "");
+            chk("二级分类缩进且一级汇总所有子项", wl.SectionIndent(1) == 0 && wl.SectionIndent(6) == 0
+                && wl.SectionIndent(7) > 0 && wl.SectionCount(6) == 2 && wl.SectionCount(7) == 1, "");
+            string[] oneGroup = { "说明", "唯一分类", "示例" };
+            bool[] oneHeads = { true, true, false };
+            wl.SetData(oneGroup, new[] { "", "", "demo" }, oneHeads);
+            bool open = !wl.IsRowHidden(2) && wl.IsCollapsible(1) && !wl.AreAllCollapsed();
+            wl.ToggleSection(1, false);
+            wl.SetData(oneGroup, new[] { "", "", "demo2" }, oneHeads);
+            bool kept = wl.IsRowHidden(2) && wl.AreAllCollapsed();
+            wl.SetAllCollapsed(false);
+            chk("单分类忽略说明，默认展开、手动收起后切档保留、可再次展开", open && kept && !wl.IsRowHidden(2), "");
         }
 
         using (var wlPerf = new WrapList())
@@ -223,6 +322,74 @@ public partial class MainForm
             && bakIni.Contains("ThemeMode=1") && !bakIni.Contains("secret-test-key"), bakErr + " " + pErr);
 
         string badBak = Path.Combine(bakSubDir, "bad.rxbak");
+        string crossSrcDir = Path.Combine(tmpDir, "cross-src"), crossDstDir = Path.Combine(tmpDir, "cross-dst");
+        Directory.CreateDirectory(crossSrcDir);
+        string firstImage = Path.Combine(crossSrcDir, "甲,一;.png"), otherImage = Path.Combine(crossSrcDir, "乙.png");
+        using (var picture = new Bitmap(12, 12))
+        {
+            picture.SetPixel(6, 6, Color.Red);
+            picture.Save(firstImage, System.Drawing.Imaging.ImageFormat.Png);
+            picture.SetPixel(6, 6, Color.Blue);
+            picture.Save(otherImage, System.Drawing.Imaging.ImageFormat.Png);
+        }
+        var crossList = CrosshairPreset.CreateDefaultPresets();
+        crossList[0].CustomImagePath = crossList[3].CustomImagePath = firstImage;
+        crossList[1].CustomImagePath = otherImage;
+        string crossIni = "CrossPresets=" + CrosshairPreset.SerializePresets(crossList) + "\r\nCrossPresetIdx=1\r\nCrossImg=" + otherImage;
+        File.WriteAllText(Path.Combine(crossSrcDir, "settings.ini"), crossIni);
+        var crossFiles = new Dictionary<string, byte[]>();
+        bool packedCross = CreateBackupArchiveToFile(badBak, crossSrcDir, "", otherImage, "manual", "", out bakErr)
+            && ParseBackupArchive(badBak, out pCr, out pVr, out pKd, out pNt, out crossFiles, out pErr);
+        chk("准星备份只打包两张不同的图，配置不含源目录", packedCross && crossFiles.Count == 3
+            && !Encoding.UTF8.GetString(crossFiles["settings.ini"]).Contains("cross-src"), bakErr + pErr);
+        File.Delete(firstImage); File.Delete(otherImage); File.Delete(badBak);
+        chk("手动准星缺图中止，自动保护仍保留设置", !CreateBackupArchiveToFile(badBak, crossSrcDir, "", "", "manual", "", out bakErr)
+            && !File.Exists(badBak) && CreateBackupArchiveToFile(badBak, crossSrcDir, "", "", "auto", "", out bakErr), bakErr);
+        File.Delete(badBak);
+        bool crossRestored = packedCross && RestoreBackupFiles(crossDstDir, crossFiles, false, false, false, true, false, false, out pErr);
+        string crossTarget = Path.Combine(crossDstDir, "settings.ini");
+        string restoredText = crossRestored ? File.ReadAllText(crossTarget) : "";
+        var mapped = CrosshairPreset.DeserializePresets(crossRestored ? File.ReadAllLines(crossTarget)[0].Substring(13) : "");
+        using (var one = Overlay.PrepareCrosshairImage(mapped[0].CustomImagePath))
+        using (var two = Overlay.PrepareCrosshairImage(mapped[1].CustomImagePath))
+            chk("跨目录恢复非活动、共享及当前准星，矢量方案保持不变", one != null && two != null && one.GetPixel(6, 6).R == 255
+                && two.GetPixel(6, 6).B == 255 && mapped[0].CustomImagePath == mapped[3].CustomImagePath && mapped[2].CustomImagePath == ""
+                && restoredText.Contains("CrossImg=" + mapped[1].CustomImagePath) && restoredText.Contains("CrossPresetIdx=1"), pErr);
+        var badCross = new Dictionary<string, byte[]>(crossFiles);
+        foreach (string key in crossFiles.Keys) if (key.StartsWith("crosshair/")) badCross[key] = new byte[3];
+        chk("损坏准星备份不覆盖设置", crossRestored && !RestoreBackupFiles(crossDstDir, badCross, false, false, false, true, false, false, out pErr)
+            && File.ReadAllText(crossTarget) == restoredText, "");
+        var oldCross = new Dictionary<string, byte[]> { { "settings.ini", Encoding.UTF8.GetBytes(crossIni) }, { "crosshair.png.b64", File.ReadAllBytes(mapped[1].CustomImagePath) } };
+        chk("旧版单张准星同步重定位活动方案", RestoreBackupFiles(crossDstDir, oldCross, false, false, false, true, false, true, out pErr)
+            && CrosshairPreset.DeserializePresets(File.ReadAllLines(crossTarget)[0].Substring(13))[1].CustomImagePath == Path.Combine(crossDstDir, "crosshair.png"), pErr);
+        oldCross["settings.ini"] = Encoding.UTF8.GetBytes("CrossPresetIdx=2\r\nCrossPresets=" + CrosshairPreset.SerializePresets(crossList));
+        chk("旧备份残留单图不替换当前矢量方案", RestoreBackupFiles(crossDstDir, oldCross, false, false, false, true, false, true, out pErr)
+            && !File.ReadAllText(crossTarget).Contains("CrossImg="), pErr);
+        var broken = new AppPaths(Path.Combine(bakTestDir, "missing"));
+        Directory.CreateDirectory(broken.Root);
+        var originalCards = new CustomStore(broken);
+        originalCards.Load();
+        string missingBody = CustomBody.BuildLocalImageBody(@"custom-images\missing.png");
+        originalCards.Append("缺图测试", missingBody, "图片组");
+        chk("缺图默认拒绝，取消不写备份", !CreateBackupArchiveToFile(badBak, broken.Root, "", "", "manual", "", out bakErr)
+            && !CreateBackupArchiveToFile(badBak, broken.Root, "", "", "manual", "", out bakErr, delegate { return false; })
+            && !File.Exists(badBak), "");
+        chk("缺图自动保护不阻断", CreateBackupArchiveToFile(badBak, broken.Root, "", "", "auto", "", out bakErr), bakErr);
+        var restored = new AppPaths(Path.Combine(bakTestDir, "restored"));
+        Directory.CreateDirectory(restored.Root);
+        Dictionary<string, byte[]> partialFiles;
+        bool partialOk = CreateBackupArchiveToFile(badBak, broken.Root, "", "", "manual", "", out bakErr,
+            delegate(string details) { return details.Contains("missing.png"); })
+            && ParseBackupArchive(badBak, out pCr, out pVr, out pKd, out pNt, out partialFiles, out pErr)
+            && RestoreBackupFiles(restored.Root, partialFiles, true, false, false, false, false, false, out pErr);
+        var restoredCards = new CustomStore(restored);
+        restoredCards.Load();
+        chk("确认缺图后仅备份使用占位，并能还原标题和分组", partialOk && pNt.Contains("占位")
+            && restoredCards.Count == 1 && restoredCards[0].Group == "图片组" && restoredCards[0].Title == "缺图测试"
+            && restoredCards[0].Body.Contains("原图缺失") && File.ReadAllText(broken.Custom).Contains(missingBody), bakErr + pErr);
+        originalCards.Append("异常路径", CustomBody.BuildLocalImageBody(@"custom-images\..\outside.png"));
+        chk("异常路径禁止绕过", !CreateBackupArchiveToFile(badBak, broken.Root, "", "", "manual", "", out bakErr,
+            delegate { return true; }) && bakErr.Contains("路径异常"), bakErr);
         File.WriteAllText(badBak, "{\"format\":\"wrong\"}", Encoding.UTF8);
         Dictionary<string, byte[]> dummyFiles;
         string dummyErr;
@@ -253,6 +420,19 @@ public partial class MainForm
             && !File.Exists(pendDst)
             && File.ReadAllText(Path.Combine(bakTestDir, "phrases.json"), Encoding.UTF8) == newPhrases
             && remOv.Length == 1 && remOv[0] == "指令表", stgErr + " " + appErr);
+
+        File.WriteAllText(pendDst, newPhrases);
+        File.WriteAllText(pendSrc, "{}");
+        chk("空对象更新不覆盖有效暂存", !StagePendingDataFile(pendSrc, pendDst, out stgErr) && File.ReadAllText(pendDst) == newPhrases, stgErr);
+        File.WriteAllText(pendDst, "{\"指令表\":[{\"title\":\"示例\"},null]}");
+        chk("损坏行不能静默丢弃并替换底表", !ApplyPendingDataToDisk(pendDst, Path.Combine(bakTestDir, "phrases.json"), null, false, null, out appErr)
+            && File.ReadAllText(Path.Combine(bakTestDir, "phrases.json")) == newPhrases, appErr);
+        var badTable = new Dictionary<string, byte[]> { { "phrases.json", new byte[0] }, { "pins.txt", Encoding.UTF8.GetBytes("test") } };
+        string testPins = Path.Combine(bakTestDir,"pins.txt");
+        File.WriteAllText(testPins, "before");
+        chk("损坏底表先于写入拦截，取消勾选仍可还原收藏", !RestoreBackupFiles(bakTestDir,badTable,false,false,true,false,false,false,out appErr,true)
+            && File.ReadAllText(testPins) == "before" && RestoreBackupFiles(bakTestDir,badTable,false,false,false,false,false,false,out appErr,true)
+            && File.ReadAllText(testPins) == "test", appErr);
 
         // 测试自动备份轮转清理（只删多余 *_auto*.rxbak，不动 manual）
         for (int k = 1; k <= 5; k++)

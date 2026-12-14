@@ -51,7 +51,7 @@ public partial class MainForm
         return sb.ToString();
     }
 
-    bool SaveDataOverrides()
+    bool SaveDataOverrides(int changedTab = -1, List<string> replacement = null)
     {
         try
         {
@@ -59,7 +59,7 @@ public partial class MainForm
             bool any = false;
             for (int i = 0; i < dataTabLabels.Length; i++)
             {
-                var list = dataTabLists[i];
+                var list = i == changedTab ? replacement : dataTabLists[i];
                 string[] baseArr = (i < dataTabBase.Length) ? dataTabBase[i] : null;
                 if (TabListEquals(list, baseArr)) continue;
                 any = true;
@@ -70,6 +70,13 @@ public partial class MainForm
             return TextFile.AtomicWriteText(paths.Overrides, any ? sb.ToString() : "");
         }
         catch (Exception ex) { Native.Log("save data override fail: " + ex.Message); return false; }
+    }
+
+    bool CommitDataTab(int index, List<string> draft)
+    {
+        if (!SaveDataOverrides(index, draft)) return false;
+        dataTabLists[index] = new List<string>(draft);
+        return true;
     }
 
     static string ItemDisplay(string raw)
@@ -426,12 +433,13 @@ public partial class MainForm
             {
                 if (isDirty())
                 {
-                    if (MessageBox.Show(dlg, "打开备份管理前，是否先保存当前编辑中的修改？", "未保存修改",
-                            MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    DialogResult choice = MessageBox.Show(dlg, "是否保存修改后打开备份管理？选择“否”将放弃本次修改。", "未保存修改",
+                            MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                    if (choice == DialogResult.Cancel) return;
+                    if (choice == DialogResult.Yes)
                     {
-                        dataTabLists[tabIndex] = new List<string>(work);
+                        if (!CommitDataTab(tabIndex, work)) { MessageBox.Show(dlg, "未能写入本地修改，草稿已保留。", "保存失败"); return; }
                         origSnapshot = work.ToArray();
-                        SaveDataOverrides();
                         RebuildDataPage(tabIndex, false);
                     }
                 }
@@ -553,6 +561,13 @@ public partial class MainForm
             bar.Resize += delegate { layoutBottomBar(); };
             dlg.FormClosing += delegate(object s, FormClosingEventArgs ce)
             {
+                if (dlg.DialogResult == DialogResult.OK && isDirty() && !CommitDataTab(tabIndex, work))
+                {
+                    ce.Cancel = true;
+                    dlg.DialogResult = DialogResult.None;
+                    MessageBox.Show(dlg, "未能写入本地修改，草稿已保留。请检查目录权限和磁盘空间后重试。", "保存失败");
+                    return;
+                }
                 if (ce.CloseReason == CloseReason.UserClosing && dlg.DialogResult != DialogResult.OK && isDirty())
                 {
                     if (MessageBox.Show(dlg, "当前有尚未保存的修改，确定放弃修改并关闭吗？", "放弃修改",
@@ -569,8 +584,6 @@ public partial class MainForm
 
         if (dr == DialogResult.OK && isDirty())
         {
-            dataTabLists[tabIndex] = work;
-            SaveDataOverrides();
             RebuildDataPage(tabIndex);
             Native.Log("data edit: " + label + " -> " + work.Count + " 条");
         }
@@ -613,6 +626,10 @@ public partial class MainForm
         string[] notes = new string[total];
         string[] ulxs = new string[total];
         bool[] isHead = new bool[total];
+        var noteKeys = new string[total];
+        var groups = new string[total];
+        personalKeys[pageIndex] = noteKeys;
+        string noteMajor = "", noteGroup = "";
         bool hasAlt = false;
         bool hasUlx = false;
         int nAlt = 0, nUlx = 0;
@@ -628,10 +645,21 @@ public partial class MainForm
             alts[i] = a;
             notes[i] = nt;
             isHead[i] = string.IsNullOrEmpty(b);
+            if (isHead[i])
+            {
+                if (t.StartsWith("▓")) { noteMajor = t; noteGroup = ""; }
+                else noteGroup = t;
+            }
+            else
+            {
+                noteKeys[i] = PersonalNotes.Key(label, noteMajor + "\u0001" + noteGroup, t, b);
+                groups[i] = noteGroup.Length == 0 ? noteMajor.TrimStart('▓').Trim() : noteGroup;
+            }
             if (!isHead[i]) cmdCount++;
             if (!string.IsNullOrEmpty(a) && IsRolePage(label)) { hasAlt = true; nAlt++; }
         }
 
+        IndexRowPins(pageIndex, label, titles, noteKeys, groups);
         // ulx：除了模型表，凡是 ! 开头的命令都能加 "ulx " 前缀执行
         bool ulxAuto = (label == null || label.IndexOf("模型", StringComparison.Ordinal) < 0);
         if (ulxAuto)
@@ -743,6 +771,14 @@ public partial class MainForm
 
         Control gallery = label == "模型表" ? CreateGalleryActions(page) : null;
         if (gallery != null) toolStrip.Controls.Add(gallery);
+        GalleryPreview galleryView = null;
+        var imageFilter = gallery == null ? null : new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Visible = false };
+        if (imageFilter != null)
+        {
+            imageFilter.Items.AddRange(new object[] { "全部模型", "有预览图", "缺预览图" });
+            imageFilter.SelectedIndex = 0;
+            toolStrip.Controls.Add(imageFilter);
+        }
 
         Action layoutStrip = delegate
         {
@@ -753,10 +789,14 @@ public partial class MainForm
             btnToggleFold.SetBounds(rx - 78, 9, 78, 28); rx -= 84;
             btnEditItems.SetBounds(rx - 78, 9, 78, 28); rx -= 86;
             if (gallery != null) { gallery.SetBounds(rx - 162, 9, 162, 28); rx -= 170; }
+            if (imageFilter != null && galleryView != null && galleryView.Index != null)
+            {
+                imageFilter.SetBounds(rx - 98, 10, 98, 26); rx -= 106;
+            }
 
             int lx = (segMode != null) ? (segMode.Right + 10) : 10;
             int avail = rx - lx;
-            int boxW = Math.Max(120, Math.Min(230, avail - 92));
+            int boxW = Math.Max(80, Math.Min(230, avail - 92));
             box.SetBounds(lx, 10, boxW, 25);
             btnClearSearch.SetBounds(box.Right + 2, 10, 24, 25);
             int mx = btnClearSearch.Visible ? (btnClearSearch.Right + 6) : (box.Right + 8);
@@ -876,7 +916,7 @@ public partial class MainForm
             string caption = source.IndexOf('^') < 0 ? vLabels[k] : "目标：" + target + " · " + vLabels[k];
             clearFeedback();
             if (!CopyToClipboard(caption, vValues[k])) return;
-            RecordRecentCopy(label, vLabels[k]);
+            RecordRecentCopy(rowPinKeys[pageIndex][shown[k]]);
             btnPrevCopy.Text = "已复制";
             copied.Start();
         };
@@ -912,7 +952,7 @@ public partial class MainForm
         Action<int> previewRow = delegate(int k)
         {
             if (k < 0 || k >= shownN || vHeads[k]) { setPreviewContent(""); return; }
-            setPreviewContent(vValues[k] + (string.IsNullOrEmpty(vNotes[k]) ? "" : Environment.NewLine + "注解：" + vNotes[k]));
+            setPreviewContent(JoinNote(vValues[k], vNotes[k]));
         };
         btnPrevCopy.Click += delegate
         {
@@ -940,14 +980,15 @@ public partial class MainForm
         list.IsRowPinned = delegate(int k)
         {
             if (k < 0 || k >= vLabels.Length || vHeads[k]) return false;
-            return IsPinnedKey(MakePinKey(label, vLabels[k]));
+            return IsPinnedKey(rowPinKeys[pageIndex][shown[k]]);
         };
         list.ItemPinToggled += delegate(int k)
         {
             if (k < 0 || k >= vLabels.Length || vHeads[k]) return;
-            TogglePinKey(MakePinKey(label, vLabels[k]), vLabels[k]);
+            TogglePinKey(rowPinKeys[pageIndex][shown[k]], vLabels[k]);
         };
 
+        string renderedTarget = null;
         Action rebuildView = delegate
         {
             vLabels = new string[shownN];
@@ -961,7 +1002,7 @@ public partial class MainForm
                 vLabels[k] = titles[i];
                 vValues[k] = isHead[i] ? "" : ApplyTargetName(rawCommand(i), globalTargetName);
                 vAlts[k] = alts[i];
-                vNotes[k] = notes[i];
+                vNotes[k] = WithPersonalNote(notes[i], NoteAt(pageIndex, i));
                 vHeads[k] = isHead[i];
             }
             int keepScroll = list.ScrollTop;
@@ -971,18 +1012,19 @@ public partial class MainForm
             list.Sel = (keepSelect >= 0 && keepSelect < shownN && !list.IsRowHidden(keepSelect)) ? keepSelect : -1;
             list.Invalidate();
 
-            bool anyHead = false;
-            for (int k = 0; k < shownN; k++) { if (vHeads[k]) { anyHead = true; break; } }
-            btnCats.Enabled = anyHead;
+            btnCats.Enabled = list.HasCollapsible();
             syncFoldBtn();
             previewRow(list.Sel);
+            renderedTarget = globalTargetName;
         };
 
         // 注册全局目标玩家名联动回调
-        dataTargetSyncCallbacks[pageIndex] = delegate { rebuildView(); };
+        dataTargetSyncCallbacks[pageIndex] = delegate { if (renderedTarget != globalTargetName) rebuildView(); };
 
         Action<string> applyFilter = delegate(string q)
         {
+            if (galleryView != null) galleryView.HidePreview();
+            int pictures = galleryView != null && galleryView.Index != null ? imageFilter.SelectedIndex : 0;
             shownN = 0;
             int hitCmds = 0;
             string[] tokens = string.IsNullOrEmpty(q)
@@ -991,6 +1033,7 @@ public partial class MainForm
 
             for (int i = 0; i < total; i++)
             {
+                if (pictures > 0 && (isHead[i] || galleryView.Index.HasImage(bodies[i]) != (pictures == 1))) continue;
                 bool hit;
                 if (tokens.Length == 0) hit = true;
                 else if (isHead[i]) hit = false;
@@ -1005,6 +1048,7 @@ public partial class MainForm
                                   || alts[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                                   || ulxs[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                                   || notes[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
+                                  || PersonalMatches(NoteAt(pageIndex, i), kw)
                                   || PinyinHelper.Matches(GetCachedPinyinTitle(titles[i]), kw);
                         if (!kwHit) { hit = false; break; }
                     }
@@ -1017,7 +1061,7 @@ public partial class MainForm
             }
             btnClearSearch.Visible = tokens.Length > 0;
             list.HighlightTokens = tokens;
-            lblMatchCount.Text = tokens.Length > 0
+            lblMatchCount.Text = tokens.Length > 0 || pictures > 0
                 ? ("命中 " + hitCmds + " 条")
                 : ("共 " + cmdCount + " 条");
             list.EmptyText = tokens.Length > 0
@@ -1030,29 +1074,40 @@ public partial class MainForm
             setPreviewContent("");
         };
 
+        if (gallery != null)
+        {
+            galleryView = new GalleryPreview(this, list, delegate(int k) {
+                if (k < 0 || k >= shownN || vHeads[k]) return null;
+                int i = shown[k], j = i - 1;
+                while (j >= 0 && !isHead[j]) j--;
+                return new GalleryEntry { Title = titles[i], Command = bodies[i], Group = j >= 0 ? titles[j] : "", Note = notes[i] };
+            });
+            imageFilter.SelectedIndexChanged += delegate { applyFilter(box.Text.Trim()); };
+            galleryView.Changed = delegate {
+                imageFilter.Visible = galleryView.Index != null;
+                if (imageFilter.SelectedIndex != 0) applyFilter(box.Text.Trim());
+                else layoutStrip();
+            };
+            page.VisibleChanged += delegate { if (page.Visible) galleryView.Load(); else galleryView.HidePreview(); };
+            galleryInstalled += galleryView.Load;
+            page.Disposed += delegate { galleryInstalled -= galleryView.Load; galleryView.Dispose(); };
+            list.HandleCreated += delegate { if (page.Visible) galleryView.Load(); };
+            if (page.Visible && list.IsHandleCreated) galleryView.Load();
+        }
+
         // ---------- 分类收纳表：点按钮 → 弹出当前可见分组 → 单击跳转 ----------
         Action showCats = delegate
         {
             var names = new System.Collections.Generic.List<string>();
             var idxs = new System.Collections.Generic.List<int>();
-            bool inMajor = false;
             for (int k = 0; k < shownN; k++)
             {
-                if (!vHeads[k]) continue;
+                if (!list.IsCollapsible(k)) continue;
                 string hd = vLabels[k] ?? "";
                 bool isMajor = hd.StartsWith("▓");
                 if (isMajor) hd = hd.Substring(1).Trim();
-                int cnt = 0;
-                for (int m = k + 1; m < shownN && !vHeads[m]; m++) if (vValues[m].Length > 0) cnt++;
-                if (isMajor)
-                {
-                    inMajor = true;
-                    names.Add("■ " + hd + (cnt > 0 ? "    " + cnt + " 条" : ""));
-                }
-                else
-                {
-                    names.Add((inMajor ? "      " : "") + hd + (cnt > 0 ? "    " + cnt + " 条" : ""));
-                }
+                string prefix = isMajor ? "■ " : list.SectionIndent(k) > 0 ? "      " : "";
+                names.Add(prefix + hd + "    " + list.SectionCount(k) + " 条");
                 idxs.Add(k);
             }
             if (names.Count == 0) { toast.ShowText("当前列表没有分组"); return; }
@@ -1128,6 +1183,12 @@ public partial class MainForm
             if (k < 0 || k >= shownN || vHeads[k]) return;
             var menu = new ContextMenuStrip();
             menu.Closed += delegate { SafeBeginInvoke(delegate { menu.Dispose(); }); };
+            int noteIndex = shown[k];
+            menu.Items.Add("个人备注…", null, delegate {
+                if (!EditPersonalNote(noteKeys[noteIndex], titles[noteIndex], notes[noteIndex])) return;
+                if (box.Text.Trim().Length == 0) rebuildView(); else applyFilter(box.Text.Trim());
+                list.Invalidate();
+            });
             var it1 = new ToolStripMenuItem("复制当前命令：" + TextFile.Shorten(vValues[k]));
             it1.Click += delegate
             {
@@ -1141,7 +1202,7 @@ public partial class MainForm
                 var it2 = new ToolStripMenuItem("复制替换命令：" + TextFile.Shorten(altApplied));
                 it2.Click += delegate
                 {
-                    if (CopyToClipboard(vLabels[k], altApplied)) RecordRecentCopy(label, vLabels[k]);
+                    if (CopyToClipboard(vLabels[k], altApplied)) RecordRecentCopy(rowPinKeys[pageIndex][noteIndex]);
                 };
                 menu.Items.Add(it2);
             }
@@ -1149,7 +1210,7 @@ public partial class MainForm
             it3.Click += delegate { CopyToClipboard("条目名称", vLabels[k]); };
             menu.Items.Add(it3);
 
-            string pinKey = MakePinKey(label, vLabels[k]);
+            string pinKey = rowPinKeys[pageIndex][noteIndex];
             bool curPin = IsPinnedKey(pinKey);
             var itPin = new ToolStripMenuItem(curPin ? "★ 取消常用收藏" : "☆ 加入常用收藏");
             itPin.Click += delegate
@@ -1158,6 +1219,7 @@ public partial class MainForm
                 list.Invalidate();
             };
             menu.Items.Add(itPin);
+            if (galleryView != null) galleryView.AddActions(menu, k);
 
             menu.Items.Add(new ToolStripSeparator());
 
@@ -1174,12 +1236,18 @@ public partial class MainForm
                     if (orig < 0 || orig >= src.Count) return;
 
                     string raw = src[orig];
-                    if (PromptItem("修改条目 · " + label, ref raw) && raw.Trim().Length > 0)
+                    while (PromptItem("修改条目 · " + label, ref raw) && raw.Trim().Length > 0)
                     {
-                        src[orig] = raw;
-                        SaveDataOverrides();
+                        var draft = new List<string>(src);
+                        draft[orig] = raw;
+                        if (!CommitDataTab(pageForEdit, draft))
+                        {
+                            if (MessageBox.Show(this, "未能保存，原条目已保留。重试可返回编辑，取消将放弃草稿。", "保存失败", MessageBoxButtons.RetryCancel) == DialogResult.Retry) continue;
+                            return;
+                        }
                         Native.Log("data edit one: " + label + " #" + orig);
                         RebuildDataPage(pageForEdit);
+                        break;
                     }
                 }
                 catch (Exception ex) { Native.Log("edit one fail: " + ex.Message); }
@@ -1379,7 +1447,7 @@ public partial class MainForm
         public static string SourcePath = "";
 
         // 解析 phrases.json 文本为分表字典；格式不对返回 null
-        public static Dictionary<string, string[]> ParseTables(string text)
+        public static Dictionary<string, string[]> ParseTables(string text, bool strict = false)
         {
             try
             {
@@ -1391,7 +1459,11 @@ public partial class MainForm
                 var map = new Dictionary<string, string[]>();
                 string[] keys = { "杂项", "指令表", "技能表", "物品表", "角色表", "SCP角色", "模型表" };
                 for (int i = 0; i < keys.Length; i++)
+                {
                     map[keys[i]] = Build(root, keys[i]);
+                    object rows;
+                    if (strict && root.TryGetValue(keys[i], out rows) && (!(rows is List<object>) || ((List<object>)rows).Count != map[keys[i]].Length)) return null;
+                }
                 return map;
             }
             catch

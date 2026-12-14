@@ -41,6 +41,59 @@ public partial class MainForm
     // 收藏（pins.txt）与最近使用（单次/持久化）
     readonly HashSet<string> pinnedKeys = new HashSet<string>(StringComparer.Ordinal);
     readonly List<string> recentPinKeys = new List<string>();
+    readonly Dictionary<int, string[]> rowPinKeys = new Dictionary<int, string[]>();
+    readonly Dictionary<int, string[]> rowPinGroups = new Dictionary<int, string[]>();
+    bool pinsReadFailed;
+    const string CardPinPrefix = "自定义\u0001\u0001";
+
+    void ExpandLegacyCardPins()
+    {
+        var oldKeys = new HashSet<string>();
+        for (int i = 0; i < cardStore.Count; i++)
+        {
+            var card = cardStore[i];
+            string old = MakePinKey("自定义", card.Title);
+            if (!pinnedKeys.Contains(old)) continue;
+            pinnedKeys.Add(CardPinPrefix + card.Id);
+            oldKeys.Add(old);
+        }
+        pinnedKeys.ExceptWith(oldKeys);
+    }
+
+    // 旧收藏只有表名和标题。重名时保留旧版显示的全部条目，之后可逐项取消。
+    void IndexRowPins(int tab, string label, string[] titles, string[] identities, string[] groups)
+    {
+        var counts = new Dictionary<string, int>();
+        for (int i = 0; i < titles.Length; i++) if (identities[i] != null)
+        {
+            int n;
+            counts.TryGetValue(titles[i], out n);
+            counts[titles[i]] = n + 1;
+        }
+        var keys = new string[titles.Length];
+        var seen = new Dictionary<string, int>();
+        var expanded = new HashSet<string>();
+        for (int i = 0; i < titles.Length; i++)
+        {
+            if (identities[i] == null) continue;
+            string old = MakePinKey(label, titles[i]);
+            string exact = old + "\u0001" + identities[i];
+            if (counts[titles[i]] == 1)
+            {
+                keys[i] = pinnedKeys.Contains(exact) || recentPinKeys.Contains(exact) ? exact : old;
+                groups[i] = "";
+                continue;
+            }
+            int ordinal;
+            seen.TryGetValue(exact, out ordinal);
+            seen[exact] = ordinal + 1;
+            keys[i] = ordinal == 0 ? exact : exact + ":" + ordinal;
+            if (pinnedKeys.Contains(old)) { pinnedKeys.Add(keys[i]); expanded.Add(old); }
+        }
+        pinnedKeys.ExceptWith(expanded);
+        rowPinKeys[tab] = keys;
+        rowPinGroups[tab] = groups;
+    }
     readonly Dictionary<string, string> titlePyCache = new Dictionary<string, string>(StringComparer.Ordinal);
     readonly Dictionary<string, PinyinTitle> titlePinyinCache = new Dictionary<string, PinyinTitle>(StringComparer.Ordinal);
     bool navRailCollapsed = false;
@@ -81,30 +134,37 @@ public partial class MainForm
 
     void LoadPins()
     {
+        pinsReadFailed = false;
         pinnedKeys.Clear();
         try
         {
-            if (string.IsNullOrEmpty(paths.Pins) || !File.Exists(paths.Pins)) return;
-            foreach (string raw in File.ReadAllLines(paths.Pins, Encoding.UTF8))
+            foreach (string raw in File.ReadAllLines(paths.Pins, new UTF8Encoding(false, true)))
             {
                 string line = (raw ?? "").Trim();
                 if (line.Length == 0) continue;
                 pinnedKeys.Add(line);
             }
         }
-        catch (Exception ex) { Native.Log("pins load fail: " + ex.Message); }
+        catch (FileNotFoundException) { }
+        catch (Exception ex) { pinsReadFailed = true; Native.Log("pins load fail: " + ex.Message); }
     }
 
-    void SavePins()
+    bool SavePins()
     {
         try
         {
-            if (string.IsNullOrEmpty(paths.Pins)) return;
+            if (pinsReadFailed || string.IsNullOrEmpty(paths.Pins)) return false;
+            if (pinnedKeys.Overlaps(CardStorePinKeys()) && !cardStore.EnsureIdsPersisted()) return false;
             var arr = new List<string>(pinnedKeys);
             arr.Sort(StringComparer.Ordinal);
-            TextFile.AtomicWriteText(paths.Pins, string.Join("\r\n", arr.ToArray()));
+            return TextFile.AtomicWriteText(paths.Pins, string.Join("\r\n", arr.ToArray()));
         }
-        catch (Exception ex) { Native.Log("pins save fail: " + ex.Message); }
+        catch (Exception ex) { Native.Log("pins save fail: " + ex.Message); return false; }
+    }
+
+    IEnumerable<string> CardStorePinKeys()
+    {
+        for (int i = 0; i < cardStore.Count; i++) yield return CardPinPrefix + cardStore[i].Id;
     }
 
     public bool IsPinnedKey(string pinKey)
@@ -115,46 +175,42 @@ public partial class MainForm
     public bool TogglePinKey(string pinKey, string displayTitle)
     {
         if (string.IsNullOrEmpty(pinKey)) return false;
-        bool nowPinned;
-        if (pinnedKeys.Contains(pinKey))
+        bool nowPinned = pinnedKeys.Add(pinKey);
+        if (!nowPinned) pinnedKeys.Remove(pinKey);
+        if (!SavePins())
         {
-            pinnedKeys.Remove(pinKey);
-            nowPinned = false;
-            if (toast != null && !string.IsNullOrEmpty(displayTitle))
-                toast.ShowText("已取消收藏：" + displayTitle);
+            if (nowPinned) pinnedKeys.Remove(pinKey); else pinnedKeys.Add(pinKey);
+            if (toast != null) toast.ShowText("收藏保存失败，已保留原状态。请检查文件权限和磁盘空间。");
+            return !nowPinned;
         }
-        else
-        {
-            pinnedKeys.Add(pinKey);
-            nowPinned = true;
-            if (toast != null && !string.IsNullOrEmpty(displayTitle))
-                toast.ShowText("已收藏到「常用收藏」：" + displayTitle);
-        }
-        SavePins();
+        if (toast != null && !string.IsNullOrEmpty(displayTitle))
+            toast.ShowText((nowPinned ? "已收藏到「常用收藏」：" : "已取消收藏：") + displayTitle);
         UpdateNavBadges();
         RefreshFavoritesPage();
         return nowPinned;
     }
 
-    void RecordRecentCopy(string sourceTab, string title)
+    void RecordRecentCopy(string key)
     {
-        if (string.IsNullOrEmpty(sourceTab) || string.IsNullOrEmpty(title)) return;
-        string key = MakePinKey(sourceTab, title);
+        if (string.IsNullOrEmpty(key)) return;
         recentPinKeys.Remove(key);
         recentPinKeys.Insert(0, key);
         if (recentPinKeys.Count > 15) recentPinKeys.RemoveRange(15, recentPinKeys.Count - 15);
         if (activeNavKey == "fav") RefreshFavoritesPage();
     }
 
-    void SetGlobalTarget(string name, bool recordHistory)
+    internal event Action TargetPreviewChanged;
+
+    void SetGlobalTarget(string name, bool recordHistory, bool typing = false)
     {
         string clean = (name ?? "").Trim();
+        bool changed = globalTargetName != clean;
         globalTargetName = clean;
-        if (txtGlobalTarget != null && txtGlobalTarget.Text != clean)
+        if (!typing && txtGlobalTarget != null && txtGlobalTarget.Text != clean)
         {
             suppressGlobalTargetEvent = true;
-            txtGlobalTarget.Text = clean;
-            suppressGlobalTargetEvent = false;
+            try { txtGlobalTarget.Text = clean; }
+            finally { suppressGlobalTargetEvent = false; }
         }
         UpdateHeaderBar();
         if (recordHistory && clean.Length > 0)
@@ -164,11 +220,18 @@ public partial class MainForm
             if (recentTargets.Count > 8) recentTargets.RemoveRange(8, recentTargets.Count - 8);
             SaveSettings();
         }
-        foreach (var kv in dataTargetSyncCallbacks)
-        {
-            try { if (kv.Value != null) kv.Value(); } catch { }
-        }
+        if (!changed) return;
+        if (TargetPreviewChanged != null) TargetPreviewChanged();
+        SyncActiveDataTarget();
         if (activeNavKey == "fav") RefreshFavoritesPage();
+    }
+
+    void SyncActiveDataTarget()
+    {
+        int index;
+        Action sync;
+        if (activeNavKey.StartsWith("data:", StringComparison.Ordinal) && int.TryParse(activeNavKey.Substring(5), out index)
+            && dataTargetSyncCallbacks.TryGetValue(index, out sync)) sync();
     }
 
     static NavIconKind IconForDataTab(string title)
@@ -199,6 +262,7 @@ public partial class MainForm
     void BuildAdminShell(string[] tabTitles, string[][] tabItems)
     {
         LoadPins();
+        ExpandLegacyCardPins();
 
         BuildStatusBar();
 
@@ -268,12 +332,11 @@ public partial class MainForm
         txtGlobalTarget.TextChanged += delegate
         {
             if (suppressGlobalTargetEvent) return;
-            SetGlobalTarget(txtGlobalTarget.Text, false);
+            SetGlobalTarget(txtGlobalTarget.Text, false, true);
         };
         txtGlobalTarget.Leave += delegate
         {
-            if (!string.IsNullOrWhiteSpace(txtGlobalTarget.Text))
-                SetGlobalTarget(txtGlobalTarget.Text, true);
+            SetGlobalTarget(txtGlobalTarget.Text, true);
         };
         txtGlobalTarget.KeyDown += delegate(object snd, KeyEventArgs ke)
         {
@@ -352,6 +415,7 @@ public partial class MainForm
         Controls.Add(statusPillBar);
 
         // 构建全部页面并注册到导航轨
+        personalNotes = new PersonalNotes(paths.Root);
         favPagePanel = BuildFavoritesPage();
         RegisterNavPage("fav", "常用收藏", "指令库", NavIconKind.Star, pinnedKeys.Count, favPagePanel);
 
@@ -396,6 +460,7 @@ public partial class MainForm
 
         LayoutHeaderBar();
         UpdateGlobalSearchShortcut();
+        UpdateNavBadges();
         SwitchNavPage(dataTabLabels.Length > 0 ? "data:0" : "fav");
     }
 
@@ -405,15 +470,16 @@ public partial class MainForm
         {
             string hk = KeyName(9);
             if (string.IsNullOrEmpty(hk) || hk == "?") hk = "Alt+K";
+            bool unavailable = hotkeysOff || DuplicateBinding(9);
             if (globalSearchPill != null && !globalSearchPill.IsDisposed)
             {
-                globalSearchPill.ShortcutText = hk;
+                globalSearchPill.ShortcutText = unavailable ? "点击" : hk;
                 globalSearchPill.Invalidate();
             }
             if (tipGlobalSearch != null && btnGlobalSearch != null && !btnGlobalSearch.IsDisposed)
             {
                 tipGlobalSearch.SetToolTip(btnGlobalSearch,
-                    "按 " + hk + " 随时呼出或收起快捷搜索（可在设置中改键）");
+                    unavailable ? "点击打开全局搜索" : "按 " + hk + " 呼出或收起快捷搜索（可在设置中改键）");
             }
         }
         catch { }
@@ -544,6 +610,7 @@ public partial class MainForm
     {
         if (string.IsNullOrEmpty(key) || !navPages.ContainsKey(key)) return;
         activeNavKey = key;
+        SyncActiveDataTarget();
         if (navRail != null) navRail.SelectKey(key, false);
 
         foreach (var kv in navPages)
@@ -582,7 +649,7 @@ public partial class MainForm
         else if (activeNavKey.StartsWith("data:", StringComparison.Ordinal))
             lblHeaderSub.Text = (it != null ? ("共 " + it.BadgeCount + " 条 · 单击复制") : "单击复制");
         else if (activeNavKey == "custom")
-            lblHeaderSub.Text = "共 " + cardStore.Count + " 张卡片 · 支持 {target} 替换目标玩家";
+            lblHeaderSub.Text = cardStore.Count + " 张卡片 · {target} 联动";
         else if (activeNavKey == "join")
             lblHeaderSub.Text = "已收藏 " + favList.Length + " 台服务器 · 点击列标题排序";
         else if (activeNavKey == "cross")
@@ -852,7 +919,7 @@ public partial class MainForm
         btnClearRec.Click += delegate
         {
             recentPinKeys.Clear();
-            RefreshFavoritesPage();
+            ClearRecentCards();
             toast.ShowText("已清空最近复制记录");
         };
         bar.Controls.Add(btnClearRec);
@@ -884,13 +951,12 @@ public partial class MainForm
             PaletteEntry pe = favViewEntries[k];
             if (pe.IsCustom)
             {
-                CopyCustomEntry(pe.Title, pe.Body, false);
+                CopyCustomEntry(pe.Title, pe.Body, false, pe.CardId);
                 return;
             }
             bool ulx = (favSegMode != null && favSegMode.SelectedIndex == 1);
             string cmd = ResolvePaletteCommand(pe, ulx);
-            CopyToClipboard(pe.Title, cmd);
-            RecordRecentCopy(pe.SourceTab, pe.Title);
+            if (CopyToClipboard(pe.Title, cmd)) RecordRecentCopy(pe.PinKey);
         };
 
         page.Controls.Add(favWrapList);
@@ -915,7 +981,10 @@ public partial class MainForm
                 string t, b, a, ux, nt;
                 DevSplitItem(rows[r] ?? "", out t, out b, out a, out ux, out nt);
                 if (string.IsNullOrEmpty(b)) continue;
-                string pk = MakePinKey(tabName, t);
+                string pk = rowPinKeys[ti][r];
+                string group = rowPinGroups[ti][r];
+                var personal = NoteAt(ti, r);
+                string personalText = PersonalText(personal);
                 int rOrd;
                 if (!recentIdx.TryGetValue(pk, out rOrd)) rOrd = -1;
                 list.Add(new PaletteEntry
@@ -926,7 +995,9 @@ public partial class MainForm
                     Body = b,
                     Alt = a,
                     Ulx = ux,
-                    Note = nt,
+                    Note = WithPersonalNote(JoinNote(group, nt), personal),
+                    Alias = personalText,
+                    AliasPinyin = personalText.Length == 0 ? null : GetCachedPinyinTitle(personalText),
                     TitlePy = GetCachedPinyin(t),
                     TitlePinyin = GetCachedPinyinTitle(t),
                     IsCustom = false,
@@ -940,19 +1011,23 @@ public partial class MainForm
         {
             string ct = cardStore[ci].Title ?? "";
             string cx = cardStore[ci].Body;
+            int imageKind; string imageSource;
+            if (CustomBody.ParseCustomBody(cx, out imageKind, out imageSource) && imageKind == 2)
+                cx = CustomBody.BuildUrlImageBody(imageSource);
             if (ct.Length == 0) continue;
-            string pk = MakePinKey("自定义", ct);
+            string pk = CardPinPrefix + cardStore[ci].Id;
             int rOrd;
             if (!recentIdx.TryGetValue(pk, out rOrd)) rOrd = -1;
             list.Add(new PaletteEntry
             {
                 PinKey = pk,
                 SourceTab = "自定义",
+                CardId = cardStore[ci].Id,
                 Title = ct,
                 Body = cx,
                 Alt = "",
                 Ulx = "",
-                Note = "",
+                Note = cardStore[ci].Group,
                 TitlePy = GetCachedPinyin(ct),
                 TitlePinyin = GetCachedPinyinTitle(ct),
                 IsCustom = true,
@@ -994,9 +1069,8 @@ public partial class MainForm
         if (string.IsNullOrEmpty(body)) return "";
         string idTxt = (targetName ?? "").Trim();
         string rep = idTxt.Length == 0 ? "^" : QuoteTargetName(idTxt);
-        string res = body.Replace("{target}", rep);
-        if (idTxt.Length > 0 && res.IndexOf('^') >= 0) res = ApplyTargetName(res, idTxt);
-        return res;
+        // 先统一模板中的占位符，再替换一次，避免再次解释昵称内的 ^ 或 {target}。
+        return body.Replace("{target}", "^").Replace("^", rep);
     }
 
     void RefreshFavoritesPage()
@@ -1125,13 +1199,12 @@ public partial class MainForm
                 {
                     if (entry != null && entry.IsCustom)
                     {
-                        CopyCustomEntry(entry.Title, entry.Body, false);
+                        CopyCustomEntry(entry.Title, entry.Body, false, entry.CardId);
                     }
                     else
                     {
                         string cmd = ResolvePaletteCommand(entry, ulx);
-                        CopyToClipboard(entry.Title, cmd);
-                        RecordRecentCopy(entry.SourceTab, entry.Title);
+                        if (CopyToClipboard(entry.Title, cmd)) RecordRecentCopy(entry.PinKey);
                     }
                     if (fromGlobalHotkey && prevFg != IntPtr.Zero && prevFg != Handle)
                     {

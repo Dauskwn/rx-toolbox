@@ -10,7 +10,7 @@ public partial class MainForm
 {
     static readonly string[] BackupFileNames = new string[]
     {
-        "phrases.json", "data-custom.txt", "custom.txt", "servers.txt", "settings.ini", "pins.txt"
+        "phrases.json", "data-custom.txt", "custom.txt", "servers.txt", "settings.ini", "pins.txt", PersonalNotes.FileName
     };
 
 
@@ -126,31 +126,10 @@ public partial class MainForm
 
     static bool AtomicWriteBytes(string path, byte[] bytes)
     {
-        if (string.IsNullOrEmpty(path)) return false;
-        string tmp = path + ".tmp";
-        try
+        return TextFile.AtomicWrite(path, delegate(Stream stream)
         {
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-            File.WriteAllBytes(tmp, bytes ?? new byte[0]);
-            if (File.Exists(path))
-            {
-                try { File.Replace(tmp, path, null); return true; }
-                catch { File.Copy(tmp, path, true); return true; }
-            }
-            try { File.Move(tmp, path); return true; }
-            catch { File.Copy(tmp, path, true); return true; }
-        }
-        catch (Exception ex)
-        {
-            Native.Log("AtomicWriteBytes fail (" + path + "): " + ex.Message);
-            return false;
-        }
-        finally
-        {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-        }
+            if (bytes != null) stream.Write(bytes, 0, bytes.Length);
+        });
     }
 
     static byte[] RedactHubKeyFromSettings(byte[] raw)
@@ -268,12 +247,13 @@ public partial class MainForm
             string src;
             if (sep < 0 || !CustomBody.ParseCustomBody(records[i].Substring(sep + 1), out kind, out src) || kind != 1) continue;
             string next = map(src);
-            if (next != null) records[i] = records[i].Substring(0, sep + 1) + CustomBody.BuildLocalImageBody(next);
+            if (next != null) records[i] = records[i].Substring(0, sep + 1) +
+                (next.Length == 0 ? "[备份时原图缺失，请重新添加图片]" : CustomBody.BuildLocalImageBody(next));
         }
         return Encoding.UTF8.GetBytes(string.Join("\u0002", records));
     }
 
-    static byte[] PackCardImages(string dataDir, byte[] custom, Action<string, byte[]> write)
+    static byte[] PackCardImages(string dataDir, byte[] custom, Action<string, byte[]> write, List<string> missing)
     {
         var seen = new HashSet<string>();
         long size = 0;
@@ -281,9 +261,18 @@ public partial class MainForm
         {
             string path = AppPaths.ResolveLocalImagePathUnder(dataDir, src);
             string root = Path.GetFullPath(Path.Combine(dataDir, "custom-images"));
-            if (!File.Exists(path) || !string.Equals(Path.GetDirectoryName(path), root, StringComparison.OrdinalIgnoreCase)
-                || ((File.GetAttributes(root) | File.GetAttributes(path)) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("有卡片原图缺失或路径异常，请修复后再导出");
+            if (string.IsNullOrEmpty(path) || !string.Equals(Path.GetDirectoryName(path), root, StringComparison.OrdinalIgnoreCase)
+                || Path.GetFileName(path).IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                || Array.IndexOf(src.Split('\\', '/'), "..") >= 0)
+                throw new IOException("卡片原图路径异常，请修复后再导出");
+            try
+            {
+                if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
+                    (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    throw new IOException("卡片原图路径为链接或目录，请修复后再导出");
+            }
+            catch (FileNotFoundException) { missing.Add(Path.GetFileName(path)); return ""; }
+            catch (DirectoryNotFoundException) { missing.Add(Path.GetFileName(path)); return ""; }
             byte[] bytes = ImageService.ReadLocalImage(path);
             string hash = Sha256Bytes(bytes);
             if (seen.Add(hash))
@@ -331,9 +320,147 @@ public partial class MainForm
         });
     }
 
+    const string SoundAsset = "sound/";
+
+    // 仅处理两个实际使用的哈希；包内键绝不拼入磁盘路径。
+    static byte[] MapJoinSounds(byte[] settings, Func<string, string> map)
+    {
+        string[] lines = Encoding.UTF8.GetString(settings).TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var seen = new HashSet<string>();
+        for (int i = 0; i < lines.Length; i++)
+        {
+            int eq = lines[i].IndexOf('=');
+            if (eq < 1) continue;
+            string key = lines[i].Substring(0, eq).Trim();
+            if (key != "JoinConnectSound" && key != "JoinRoundSound") continue;
+            if (!seen.Add(key)) throw new InvalidDataException("提示音设置重复。");
+            string id = JoinAlerts.SoundKey(lines[i].Substring(eq + 1).Trim());
+            lines[i] = key + "=" + (id.Length == 64 ? map(id) : id);
+        }
+        return seen.Count == 0 ? settings : Encoding.UTF8.GetBytes(string.Join("\r\n", lines));
+    }
+
+    static byte[] PackJoinSounds(string root, byte[] settings, Action<string, byte[]> write, bool automatic, ref string note)
+    {
+        var packed = new Dictionary<string, string>();
+        byte[] result = MapJoinSounds(settings, delegate(string id)
+        {
+            string value;
+            if (packed.TryGetValue(id, out value)) return value;
+            byte[] wave;
+            try { wave = JoinAlerts.StoredWave(root, id); }
+            catch (Exception ex)
+            {
+                if (!automatic) throw new IOException("自定义提示音缺失或损坏，请重新选择提示音后再备份。", ex);
+                return packed[id] = "system";
+            }
+            write(SoundAsset + id, wave);
+            return packed[id] = id;
+        });
+        if (packed.ContainsValue("system")) note = "【无效提示音已改用系统音】" + note;
+        return result;
+    }
+
+    static byte[] UnpackJoinSounds(string root, Dictionary<string, byte[]> files, byte[] settings)
+    {
+        var waves = new Dictionary<string, byte[]>();
+        byte[] result = MapJoinSounds(settings, delegate(string id)
+        {
+            if (waves.ContainsKey(id)) return id;
+            byte[] wave;
+            if (!files.TryGetValue(SoundAsset + id, out wave) || wave == null || wave.Length > 4 * 1024 * 1024 || Sha256Bytes(wave) != id)
+                throw new InvalidDataException("备份中的提示音缺失或校验失败。");
+            JoinAlerts.ValidateWave(wave);
+            waves.Add(id, wave);
+            return id;
+        });
+        foreach (byte[] wave in waves.Values) JoinAlerts.StoreWave(root, wave);
+        return result;
+    }
+
+    const string CrossAsset = "crosshair/";
+
+    // 只替换路径字段，其余方案字段（包括旧格式及未知扩展）原样保留。
+    static byte[] MapCrossImages(byte[] settings, Func<string, string> map)
+    {
+        string[] lines = Encoding.UTF8.GetString(settings).TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        int refs = 0;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            int eq = lines[i].IndexOf('=');
+            if (eq < 1) continue;
+            string key = lines[i].Substring(0, eq).Trim();
+            if (key != "CrossImg" && key != "CrossPresets") continue;
+            string value = lines[i].Substring(eq + 1).Trim();
+            if (value.Length == 0) continue;
+            if (key == "CrossImg")
+            {
+                if (++refs > CrosshairPreset.Limit + 1) throw new InvalidDataException("准星图片引用过多");
+                lines[i] = "CrossImg=" + map(value);
+                continue;
+            }
+            string[] items = value.Split(';');
+            for (int j = 0; j < items.Length; j++)
+            {
+                string[] fields = items[j].Split(',');
+                if (fields.Length < 12 || fields[11].Length == 0) continue;
+                if (++refs > CrosshairPreset.Limit + 1) throw new InvalidDataException("准星图片引用过多");
+                fields[11] = Uri.EscapeDataString(map(Uri.UnescapeDataString(fields[11])));
+                items[j] = string.Join(",", fields);
+            }
+            lines[i] = "CrossPresets=" + string.Join(";", items);
+        }
+        return refs == 0 ? settings : Encoding.UTF8.GetBytes(string.Join("\r\n", lines));
+    }
+
+    static byte[] PackCrossImages(byte[] settings, Action<string, byte[]> write, bool automatic, List<string> skipped)
+    {
+        var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>();
+        return MapCrossImages(settings, delegate(string path)
+        {
+            string key;
+            if (paths.TryGetValue(path, out key)) return key;
+            byte[] png;
+            try
+            {
+                png = CrosshairImages.Snapshot(path);
+            }
+            catch (Exception ex)
+            {
+                if (!automatic) throw new IOException("准星图片无法备份，请检查原图或移除失效方案：" + ex.Message, ex);
+                // 自动保护不能因旧图片丢失而阻止用户还原。保留原引用，不伪造替代图。
+                skipped.Add(path);
+                paths.Add(path, path);
+                return path;
+            }
+            key = CrossAsset + Sha256Bytes(png);
+            if (seen.Add(key)) write(key, png);
+            paths.Add(path, key);
+            return key;
+        });
+    }
+
+    static byte[] UnpackCrossImages(string dataDir, Dictionary<string, byte[]> files, byte[] settings)
+    {
+        var restored = new Dictionary<string, string>();
+        return MapCrossImages(settings, delegate(string key)
+        {
+            if (!key.StartsWith(CrossAsset, StringComparison.Ordinal)) return key;
+            string path;
+            if (restored.TryGetValue(key, out path)) return path;
+            byte[] png;
+            if (!files.TryGetValue(key, out png) || png == null || png.Length > 512 * 1024
+                || key != CrossAsset + Sha256Bytes(png)) throw new InvalidDataException("备份中的准星图片缺失或校验失败");
+            path = CrosshairImages.Store(dataDir, png);
+            restored.Add(key, path);
+            return path;
+        });
+    }
+
     public static bool CreateBackupArchiveToFile(
         string destPath, string dataDir, string exeDir, string customCrossPath,
-        string kind, string note, out string err)
+        string kind, string note, out string err, Func<string, bool> confirmMissing = null)
     {
         err = "";
         try
@@ -344,7 +471,6 @@ public partial class MainForm
             sb.Append("  \"created\": \"").Append(MiniJson.JsonEsc(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))).Append("\",\n");
             sb.Append("  \"version\": \"").Append(MiniJson.JsonEsc(AppInfo.APP_VERSION_NUM)).Append("\",\n");
             sb.Append("  \"kind\": \"").Append(MiniJson.JsonEsc(string.IsNullOrEmpty(kind) ? "manual" : kind)).Append("\",\n");
-            sb.Append("  \"note\": \"").Append(MiniJson.JsonEsc(note ?? "")).Append("\",\n");
             sb.Append("  \"files\": {\n");
 
             bool first = true;
@@ -356,6 +482,7 @@ public partial class MainForm
                   .Append(Convert.ToBase64String(raw ?? new byte[0])).Append("\"");
             };
 
+            bool hasCrossSettings = false;
             for (int i = 0; i < BackupFileNames.Length; i++)
             {
                 string fn = BackupFileNames[i];
@@ -364,34 +491,63 @@ public partial class MainForm
                     src = Path.Combine(exeDir, fn);
                 if (!string.IsNullOrEmpty(src) && File.Exists(src))
                 {
+                    if (fn == PersonalNotes.FileName && ((File.GetAttributes(src) & FileAttributes.ReparsePoint) != 0 || new FileInfo(src).Length > 4 * 1024 * 1024))
+                        throw new InvalidDataException("个人备注文件异常，无法备份");
                     byte[] rawBytes = File.ReadAllBytes(src);
-                    if (fn == "settings.ini") rawBytes = RedactHubKeyFromSettings(rawBytes);
+                    if (fn == PersonalNotes.FileName && !PersonalNotes.Valid(rawBytes))
+                    {
+                        if (kind != "auto") throw new InvalidDataException("个人备注校验失败，请检查文件或从备份还原");
+                        note = "【个人备注损坏，已跳过】" + note;
+                        continue;
+                    }
+                    if (fn == "settings.ini")
+                    {
+                        rawBytes = RedactHubKeyFromSettings(rawBytes);
+                        rawBytes = PackJoinSounds(dataDir, rawBytes, writeEntry, kind == "auto", ref note);
+                        hasCrossSettings = System.Text.RegularExpressions.Regex.IsMatch(Encoding.UTF8.GetString(rawBytes).TrimStart('\uFEFF'), @"(?m)^\s*(CrossPresets|CrossImg)\s*=");
+                        var skipped = new List<string>();
+                        rawBytes = PackCrossImages(rawBytes, writeEntry, kind == "auto", skipped);
+                        if (skipped.Count > 0) note = "【" + skipped.Count + " 张准星图只保留路径】" + note;
+                    }
                     else if (fn == "custom.txt")
                     {
                         byte[] original = rawBytes;
                         rawBytes = RedactDeleteTokensFromCustomBytes(rawBytes);
                         // 自动保护快照只回退配置，原图仍在原目录；避免体积上限阻塞程序更新。
-                        if (kind != "auto") rawBytes = PackCardImages(dataDir, rawBytes, writeEntry);
-                        string meta = Path.Combine(dataDir, CustomStore.MetaName);
-                        if (File.Exists(meta))
+                        if (kind != "auto")
                         {
-                            try { writeEntry(CustomStore.MetaName, Encoding.UTF8.GetBytes(CustomStore.RebindMetadata(original, rawBytes, File.ReadAllBytes(meta)))); }
-                            catch (InvalidDataException ex) { Native.LogWarn("skip stale card metadata", ex); }
+                            var missing = new List<string>();
+                            rawBytes = PackCardImages(dataDir, rawBytes, writeEntry, missing);
+                            if (missing.Count > 0)
+                            {
+                                string summary = missing.Count + " 张卡片原图缺失";
+                                string details = summary + "：\r\n" + string.Join("\r\n", missing.GetRange(0, Math.Min(8, missing.Count)).ToArray())
+                                    + (missing.Count > 8 ? "\r\n…" : "");
+                                if (confirmMissing == null) { err = details; return false; }
+                                if (!confirmMissing(details)) { err = null; return false; }
+                                note = "【" + summary + "，已用文字占位】" + note;
+                            }
                         }
+                        string meta = CustomStore.BackupMetadata(dataDir, original, rawBytes);
+                        if (meta != null) writeEntry(CustomStore.MetaName, Encoding.UTF8.GetBytes(meta));
                     }
                     writeEntry(fn, rawBytes);
                 }
             }
 
-            string crossSrc = "";
-            if (!string.IsNullOrEmpty(customCrossPath) && File.Exists(customCrossPath))
-                crossSrc = customCrossPath;
-            else if (!string.IsNullOrEmpty(dataDir) && File.Exists(Path.Combine(dataDir, "crosshair.png")))
-                crossSrc = Path.Combine(dataDir, "crosshair.png");
-            if (!string.IsNullOrEmpty(crossSrc))
-                writeEntry("crosshair.png.b64", File.ReadAllBytes(crossSrc));
+            if (!hasCrossSettings)
+            {
+                string crossSrc = customCrossPath;
+                if (string.IsNullOrEmpty(crossSrc) && !string.IsNullOrEmpty(dataDir)) crossSrc = Path.Combine(dataDir, "crosshair.png");
+                if (File.Exists(crossSrc))
+                {
+                    CrosshairImages.CheckPath(crossSrc);
+                    writeEntry("crosshair.png.b64", ImageService.ReadLocalImage(crossSrc));
+                }
+            }
 
-            sb.Append("\n  }\n}\n");
+            if (first) throw new IOException("没有可备份的数据");
+            sb.Append("\n  },\n  \"note\": \"").Append(MiniJson.JsonEsc(note ?? "")).Append("\"\n}\n");
             if (sb.Length > 127 * 1024 * 1024) throw new IOException("备份包过大，无法安全还原");
             if (!TextFile.AtomicWriteText(destPath, sb.ToString()))
             {
@@ -497,15 +653,6 @@ public partial class MainForm
             {
                 string b64 = kv.Value == null ? "" : Convert.ToString(kv.Value);
                 byte[] decoded = Convert.FromBase64String(b64);
-                if (kv.Key == "phrases.json")
-                {
-                    string jsonStr = Encoding.UTF8.GetString(decoded);
-                    if (decoded.Length > 0 && Data.ParseTables(jsonStr) == null)
-                    {
-                        err = "备份中的 phrases.json 数据已损坏";
-                        return false;
-                    }
-                }
                 files[kv.Key] = decoded;
             }
             if (files.Count == 0)
@@ -543,7 +690,7 @@ public partial class MainForm
         string dataDir, Dictionary<string, byte[]> files,
         bool restoreCustom, bool restoreOverrides, bool restorePhrases,
         bool restoreSettings, bool restoreServers, bool restoreCrossImg,
-        out string err, bool restorePins = false)
+        out string err, bool restorePins = false, bool restoreNotes = false)
     {
         err = "";
         if (string.IsNullOrEmpty(dataDir) || files == null)
@@ -553,6 +700,17 @@ public partial class MainForm
         }
         try
         {
+            byte[] sanitizedSettings = null;
+            if (restorePhrases && files.ContainsKey("phrases.json") && ReadReplacementTables(files["phrases.json"]) == null)
+                throw new InvalidDataException("备份中的指令底表无效或为空，请取消勾选底表后还原其他内容");
+            byte[] notesBytes = null;
+            if (restoreNotes && files.TryGetValue(PersonalNotes.FileName, out notesBytes) && !PersonalNotes.Valid(notesBytes))
+                throw new InvalidDataException("备份中的个人备注格式无效，未还原");
+            if (restoreSettings && files.ContainsKey("settings.ini"))
+            {
+                sanitizedSettings = UnpackJoinSounds(dataDir, files, SanitizeRestoredSettingsBytes(files["settings.ini"]));
+                sanitizedSettings = UnpackCrossImages(dataDir, files, sanitizedSettings);
+            }
             if (restoreCustom && files.ContainsKey("custom.txt"))
             {
                 byte[] cards = UnpackCardImages(dataDir, files), metadata;
@@ -581,34 +739,32 @@ public partial class MainForm
                 if (!AtomicWriteBytes(Path.Combine(dataDir, "crosshair.png"), files["crosshair.png.b64"]))
                     throw new Exception("写入 crosshair.png 失败");
 
-            if (restoreSettings && files.ContainsKey("settings.ini"))
+            // 设置最后提交，避免其他项失败后，退出时仍用内存中的旧配置覆盖已还原文件。
+            if (notesBytes != null && !AtomicWriteBytes(Path.Combine(dataDir, PersonalNotes.FileName), notesBytes))
+                throw new IOException("写入个人备注失败");
+            if (sanitizedSettings != null)
             {
-                byte[] sanitizedSettings = SanitizeRestoredSettingsBytes(files["settings.ini"]);
-                string settingsContent = Encoding.UTF8.GetString(sanitizedSettings);
+                string settingsContent = Encoding.UTF8.GetString(sanitizedSettings).TrimStart('\uFEFF');
                 if (restoreCrossImg && files.ContainsKey("crosshair.png.b64"))
                 {
                     string targetImg = Path.Combine(dataDir, "crosshair.png");
                     var lines = new List<string>(settingsContent.Replace("\r\n", "\n").Split('\n'));
-                    bool replacedImg = false;
+                    string oldPath = "";
+                    bool hasPresets = false;
                     for (int i = 0; i < lines.Count; i++)
                     {
-                        if (lines[i].TrimStart().StartsWith("CrossImg=", StringComparison.Ordinal))
-                        {
-                            lines[i] = "CrossImg=" + targetImg;
-                            replacedImg = true;
-                        }
+                        string line = lines[i].TrimStart();
+                        if (line.StartsWith("CrossImg=", StringComparison.Ordinal)) oldPath = line.Substring(9).Trim();
+                        if (line.StartsWith("CrossPresets=", StringComparison.Ordinal)) hasPresets = true;
                     }
-                    if (!replacedImg) lines.Add("CrossImg=" + targetImg);
-                    settingsContent = string.Join("\r\n", lines.ToArray());
-                    if (!settingsContent.EndsWith("\r\n", StringComparison.Ordinal)) settingsContent += "\r\n";
-                    if (!TextFile.AtomicWriteText(Path.Combine(dataDir, "settings.ini"), settingsContent))
-                        throw new Exception("写入 settings.ini 失败");
+                    if (oldPath.Length > 0)
+                        sanitizedSettings = MapCrossImages(sanitizedSettings, delegate(string path) {
+                            return string.Equals(path, oldPath, StringComparison.OrdinalIgnoreCase) ? targetImg : path;
+                        });
+                    else if (!hasPresets) sanitizedSettings = Encoding.UTF8.GetBytes(settingsContent + "\r\nCrossImg=" + targetImg + "\r\n");
                 }
-                else
-                {
-                    if (!AtomicWriteBytes(Path.Combine(dataDir, "settings.ini"), sanitizedSettings))
-                        throw new Exception("写入 settings.ini 失败");
-                }
+                if (!AtomicWriteBytes(Path.Combine(dataDir, "settings.ini"), sanitizedSettings))
+                    throw new Exception("写入 settings.ini 失败");
             }
             return true;
         }
@@ -617,6 +773,19 @@ public partial class MainForm
             err = ex.Message;
             return false;
         }
+    }
+
+    static Dictionary<string, string[]> ReadReplacementTables(byte[] raw)
+    {
+        if (raw == null || raw.Length == 0) return null;
+        try
+        {
+            var tables = Data.ParseTables(new UTF8Encoding(false, true).GetString(raw), true);
+            if (tables != null) foreach (var pair in tables)
+                if (pair.Key != "杂项" && pair.Value.Length > 0) return tables;
+        }
+        catch (DecoderFallbackException) { }
+        return null;
     }
 
     public static bool StagePendingDataFile(string srcVerifiedFile, string pendingPath, out string err)
@@ -629,14 +798,14 @@ public partial class MainForm
                 err = "找不到待暂存的新版数据文件";
                 return false;
             }
-            string txt = File.ReadAllText(srcVerifiedFile, Encoding.UTF8);
-            if (Data.ParseTables(txt) == null)
+            byte[] raw = File.ReadAllBytes(srcVerifiedFile);
+            if (ReadReplacementTables(raw) == null)
             {
                 err = "新版数据文件格式校验失败";
                 return false;
             }
-            TryDeleteFile(pendingPath, 2);
-            MoveWithRetry(srcVerifiedFile, pendingPath, 3);
+            if (!AtomicWriteBytes(pendingPath, raw)) throw new IOException("保存新版暂存失败，原暂存已保留");
+            if (!string.Equals(Path.GetFullPath(srcVerifiedFile), Path.GetFullPath(pendingPath), StringComparison.OrdinalIgnoreCase)) TryDeleteFile(srcVerifiedFile, 2);
             return true;
         }
         catch (Exception ex)
@@ -659,8 +828,7 @@ public partial class MainForm
                 return false;
             }
             byte[] raw = File.ReadAllBytes(pendingPath);
-            string txt = Encoding.UTF8.GetString(raw);
-            if (Data.ParseTables(txt) == null)
+            if (ReadReplacementTables(raw) == null)
             {
                 err = "待应用数据文件格式无效";
                 return false;
@@ -673,7 +841,8 @@ public partial class MainForm
 
             if (clearAllOverrides)
             {
-                if (!string.IsNullOrEmpty(overridePath)) TextFile.AtomicWriteText(overridePath, "");
+                if (!string.IsNullOrEmpty(overridePath) && !TextFile.AtomicWriteText(overridePath, ""))
+                    throw new IOException("新版指令表已写入，但清空本地修改失败。请检查文件权限后重试。");
             }
             else if (tabsToClearOverride != null && tabsToClearOverride.Count > 0 && !string.IsNullOrEmpty(overridePath) && File.Exists(overridePath))
             {
@@ -694,7 +863,8 @@ public partial class MainForm
                     }
                     if (cur != null && keepCur) sb.Append(ln).Append("\r\n");
                 }
-                TextFile.AtomicWriteText(overridePath, sb.ToString());
+                if (!TextFile.AtomicWriteText(overridePath, sb.ToString()))
+                    throw new IOException("新版指令表已写入，但保存本地修改失败。请检查文件权限后重试。");
             }
 
             TryDeleteFile(pendingPath, 2);
@@ -707,12 +877,19 @@ public partial class MainForm
         }
     }
 
+    bool ConfirmMissingImages(string details)
+    {
+        return MessageBox.Show(Form.ActiveForm ?? this, details +
+            "\r\n\r\n是否继续备份？\r\n是：仅在备份中将缺图卡片改为文字占位，保留标题和分组。\r\n否：取消备份，补齐图片后重试。",
+            "卡片原图缺失", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
     bool CreateBackupSnapshot(string kind, string note, out string createdFile)
     {
         createdFile = "";
         string dir = paths.Backups;
         if (string.IsNullOrEmpty(dir)) return false;
-        SaveSettings();
+        if (!TrySaveSettings()) { createdFile = "无法保存当前设置，请检查权限和磁盘空间。"; return false; }
         string tag = (kind == "auto") ? "auto" : "manual";
         string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         string path = Path.Combine(dir, stamp + "_" + tag + ".rxbak");
@@ -722,9 +899,10 @@ public partial class MainForm
         string crossImg = (overlay != null) ? overlay.CustomImagePath : "";
         string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
         string err;
-        if (!CreateBackupArchiveToFile(path, paths.Root, exeDir, crossImg, tag, note, out err))
+        if (!CreateBackupArchiveToFile(path, paths.Root, exeDir, crossImg, tag, note, out err, ConfirmMissingImages))
         {
             createdFile = err;
+            if (err == null) return false;
             Native.Log("backup fail (" + tag + "): " + err);
             return false;
         }
@@ -753,7 +931,7 @@ public partial class MainForm
         }
         else
         {
-            MessageBox.Show(this, "备份失败：" + path, "备份失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (path != null) MessageBox.Show(this, "备份失败：" + path, "备份失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -935,9 +1113,9 @@ public partial class MainForm
     bool PromptRestoreChecklistDialog(
         IWin32Window owner, string title, string created, string note, Dictionary<string, byte[]> files,
         out bool rCustom, out bool rOverrides, out bool rPhrases,
-        out bool rSettings, out bool rServers, out bool rCrossImg, out bool rPins)
+        out bool rSettings, out bool rServers, out bool rCrossImg, out bool rPins, out bool rNotes)
     {
-        rCustom = rOverrides = rPhrases = rSettings = rServers = rCrossImg = rPins = false;
+        rCustom = rOverrides = rPhrases = rSettings = rServers = rCrossImg = rPins = rNotes = false;
         using (var dlg = new Form())
         {
             dlg.Text = title;
@@ -955,9 +1133,9 @@ public partial class MainForm
             dlg.Controls.Add(lblMeta);
 
             var lblWarn = new Label();
-            lblWarn.Text = "请勾选要还原的内容（还原前会自动备份当前配置到 backups\\，可随时后悔撤回）：";
+            lblWarn.Text = "还原前会自动保存保护快照。\r\n快照不含卡片原图和密钥，无法完整回滚。";
             lblWarn.ForeColor = Color.FromArgb(110, 120, 136);
-            lblWarn.SetBounds(16, 40, 448, 36);
+            lblWarn.SetBounds(16, 40, 448, 42);
             dlg.Controls.Add(lblWarn);
 
             int y = 84;
@@ -973,14 +1151,28 @@ public partial class MainForm
                 return cb;
             };
 
-            CheckBox cCustom = addChk("custom.txt", "自定义复制（文案和备份中的本地图片）");
+            CheckBox cCustom = addChk("custom.txt", "自定义复制（含本地图片、分组、星标和卡片快捷键）");
             CheckBox cPins = addChk("pins.txt", "常用收藏（星标）");
+            CheckBox cNotes = addChk(PersonalNotes.FileName, "个人备注和验证状态（替换全部个人备注）");
             CheckBox cOv = addChk("data-custom.txt", "用户编辑过的指令表修改 (data-custom.txt)");
             CheckBox cPhr = addChk("phrases.json", "官方基准指令/物品数据表 (phrases.json)");
-            CheckBox cSet = addChk("settings.ini", "软件设置、主题、热键与倒计时方案 (settings.ini)");
+            if (cPhr != null && ReadReplacementTables(files["phrases.json"]) == null)
+            {
+                cPhr.Checked = cPhr.Enabled = false;
+                cPhr.Visible = false;
+                dlg.Controls.Add(new Label { Text = "指令底表为空或损坏，已跳过。其他内容仍可还原。", Bounds = cPhr.Bounds });
+            }
+            bool hasAssets = new List<string>(files.Keys).Exists(delegate(string key) { return key.StartsWith(CrossAsset, StringComparison.Ordinal); });
+            CheckBox cSet = addChk("settings.ini", hasAssets ? "软件设置、热键、倒计时和准星方案（含图片）" : "软件设置、热键、倒计时和准星方案");
+            if (cSet != null && new List<string>(files.Keys).Exists(delegate(string key) { return key.StartsWith(SoundAsset, StringComparison.Ordinal); }))
+                cSet.Text += "、自定义提示音";
             CheckBox cSrv = addChk("servers.txt", "服务器收藏夹 (servers.txt)");
             CheckBox cImg = addChk("crosshair.png.b64", "自定义准星图片 (crosshair.png)");
 
+            dlg.AutoScaleMode = AutoScaleMode.None;
+            var runtimeHint = new Label { Left = 16, Top = y + 4, Width = 448, Height = 40 };
+            dlg.Controls.Add(runtimeHint);
+            y += 40;
             dlg.ClientSize = new Size(480, y + 60);
 
             var bOk = new Button();
@@ -995,6 +1187,16 @@ public partial class MainForm
             bCancel.SetBounds(372, y + 14, 92, 32);
             dlg.Controls.Add(bCancel);
 
+            Action updateSelection = delegate {
+                bool any = false;
+                foreach (Control item in dlg.Controls) if (item is CheckBox && ((CheckBox)item).Checked) any = true;
+                bOk.Enabled = any;
+                bool settings = cSet != null && cSet.Checked;
+                runtimeHint.Text = !any ? "请选择至少一项可还原内容。" : settings ? "还原设置会停止当前进服任务、手动倒计时和运行中的按键规则。"
+                    : cSrv != null && cSrv.Checked && joinSession.Active ? "还原服务器列表会停止当前进服任务。" : "仅替换勾选的内容。";
+            };
+            foreach (Control item in dlg.Controls) if (item is CheckBox) ((CheckBox)item).CheckedChanged += delegate { updateSelection(); };
+            updateSelection();
             dlg.AcceptButton = bOk;
             dlg.CancelButton = bCancel;
             ThemeDialog(dlg);
@@ -1007,17 +1209,29 @@ public partial class MainForm
             rServers = (cSrv != null && cSrv.Checked);
             rCrossImg = (cImg != null && cImg.Checked);
             rPins = cPins != null && cPins.Checked;
-            return rCustom || rOverrides || rPhrases || rSettings || rServers || rCrossImg || rPins;
+            rNotes = cNotes != null && cNotes.Checked;
+            return rCustom || rOverrides || rPhrases || rSettings || rServers || rCrossImg || rPins || rNotes;
         }
     }
 
-    void HotReloadRestoredState(bool customChanged, bool dataChanged, bool settingsChanged, bool serversChanged, bool crossImgChanged)
+    bool HotReloadRestoredState(bool customChanged, bool dataChanged, bool settingsChanged, bool serversChanged, bool crossImgChanged)
     {
         try
         {
+            if (settingsChanged) settingsReloadFailed = true;
+            if ((settingsChanged || serversChanged) && joinSession.Active) StopActiveJoin(null, "stop: restore");
+            if (settingsChanged)
+            {
+                ReleaseAllActiveMacros("restore");
+                countdown.Stop();
+                timerFlashDim = false;
+                timerPulseAlpha = 1.0f;
+            }
+            if (customChanged || settingsChanged) heldCardKeys.Clear();
             if (customChanged)
             {
                 cardStore.Load();
+                if (cardStore.ReadFailed) throw new IOException("卡片读取失败");
                 RebuildCustomPage();
             }
 
@@ -1025,7 +1239,7 @@ public partial class MainForm
             {
                 string phrasesFile = (!string.IsNullOrEmpty(paths.Phrases) && File.Exists(paths.Phrases))
                     ? paths.Phrases : Data.SourcePath;
-                if (!string.IsNullOrEmpty(phrasesFile)) Data.Load(phrasesFile);
+                if (!string.IsNullOrEmpty(phrasesFile) && !Data.Load(phrasesFile)) throw new IOException("指令表读取失败");
                 var overrides = LoadDataOverrides();
                 for (int i = 0; i < dataTabLabels.Length; i++)
                 {
@@ -1043,6 +1257,7 @@ public partial class MainForm
 
             if (serversChanged)
             {
+                ResetTimerFollow("");
                 favList = new string[0];
                 favCount = new int[0];
                 favName = new string[0];
@@ -1055,7 +1270,7 @@ public partial class MainForm
             if (settingsChanged)
             {
                 crossImgToLoad = "";
-                LoadSettings();
+                if (!LoadSettings()) throw new IOException("设置读取失败");
                 UpdateTrayIconVisibility();
                 ApplyDevToolsTab(devToolsOn);
                 ApplyTheme();
@@ -1063,27 +1278,31 @@ public partial class MainForm
                 ApplyModeUi();
                 UpdateHotkeyLabels();
                 if (!hotkeysOff) ApplyHotkeys();
-                if (!string.IsNullOrEmpty(crossImgToLoad) && File.Exists(crossImgToLoad))
-                    LoadCrosshairImage(crossImgToLoad, true);
-                else if (crossImgChanged && File.Exists(Path.Combine(paths.Root, "crosshair.png")))
-                    LoadCrosshairImage(Path.Combine(paths.Root, "crosshair.png"), true);
-                else if (overlay != null && !string.IsNullOrEmpty(overlay.CustomImagePath))
-                    ClearCrosshairImage();
-                SyncCrossPresetUiState();
+                if (overlay.CustomImage != null) overlay.CustomImage.Dispose();
+                overlay.CustomImage = null;
+                overlay.CustomImagePath = "";
+                if (!string.IsNullOrEmpty(crossImgToLoad)) LoadCrosshairImage(crossImgToLoad, true);
+                overlay.CenterAndRedraw();
+                ReconcileCrossPreset();
                 SyncSettingsPageUi();
+                settingsReloadFailed = false;
             }
             else if (crossImgChanged && File.Exists(Path.Combine(paths.Root, "crosshair.png")))
             {
                 LoadCrosshairImage(Path.Combine(paths.Root, "crosshair.png"), true);
+                ReconcileCrossPreset();
             }
 
+            if ((settingsChanged || serversChanged) && timerAutoSync) SyncTimerFromServerStatus(true);
             UpdatePendingDataStateUi();
             SyncSettingsPageUi();
             RefreshUi(true);
+            return true;
         }
         catch (Exception ex)
         {
             Native.Log("hot reload restore EX: " + ex.Message);
+            return false;
         }
     }
 
@@ -1098,42 +1317,112 @@ public partial class MainForm
         return new string[0];
     }
 
+    static Dictionary<string, int> IndexDiffRows(IList<string> rows, List<string> keys)
+    {
+        var index = new Dictionary<string, int>();
+        var seen = new Dictionary<string, int>();
+        string major = "", sub = "";
+        for (int i = 0; rows != null && i < rows.Count; i++)
+        {
+            string name, joined;
+            string key = TabDiffItemKey(rows[i], seen, ref major, ref sub, out name, out joined);
+            keys.Add(key);
+            index[key] = i;
+        }
+        return index;
+    }
+
+    static string[] DiffRowFields(string raw)
+    {
+        string name, main, alt, ulx, note;
+        DevSplitItem(raw, out name, out main, out alt, out ulx, out note);
+        return new string[] { name, main, alt, ulx, note };
+    }
+
+    static void AppendDiffRow(StringBuilder text, IList<string> before, int oldIndex, IList<string> after, int newIndex)
+    {
+        string[] oldFields = DiffRowFields(oldIndex < 0 ? null : before[oldIndex]);
+        string[] newFields = DiffRowFields(newIndex < 0 ? null : after[newIndex]);
+        if (oldIndex >= 0 && newIndex >= 0 &&
+            DevJoinItem(oldFields[0], oldFields[1], oldFields[2], oldFields[3], oldFields[4]) ==
+            DevJoinItem(newFields[0], newFields[1], newFields[2], newFields[3], newFields[4])) return;
+
+        text.AppendLine().Append(oldIndex < 0 ? "新增　" : newIndex < 0 ? "移除　" : "修改　")
+            .Append(newIndex < 0 ? oldFields[0] : newFields[0]);
+        if (oldIndex >= 0) text.Append("　当前第 ").Append(oldIndex + 1).Append(" 行");
+        if (newIndex >= 0) text.Append("　目标第 ").Append(newIndex + 1).Append(" 行");
+        text.AppendLine();
+        string[] labels = { "标题", "指令", "备用指令", "ULX", "注解" };
+        for (int j = 1; j < labels.Length; j++)
+        {
+            if (oldFields[j] == newFields[j]) continue;
+            if (oldIndex >= 0) text.Append("    前 · ").Append(labels[j]).Append("：").AppendLine(oldFields[j].Length == 0 ? "（空）" : oldFields[j]);
+            if (newIndex >= 0) text.Append("    后 · ").Append(labels[j]).Append("：").AppendLine(newFields[j].Length == 0 ? "（空）" : newFields[j]);
+        }
+    }
+
+    static string BuildTableDiffPreview(IList<string> before, string[] after, out string summary)
+    {
+        int a, c, d;
+        ComputeTabDiff(before, after, out a, out c, out d, null, null, null);
+        var text = new StringBuilder();
+        var oldKeys = new List<string>();
+        var newKeys = new List<string>();
+        var oldIndex = IndexDiffRows(before, oldKeys);
+        var newIndex = IndexDiffRows(after, newKeys);
+        if (a == 0 && c == 0 && d == 0)
+        {
+            // 同一键下的原文也必须相同，避免把格式差异报成纯排序。
+            bool rawChanged = false;
+            for (int i = 0; i < newKeys.Count; i++)
+            {
+                int prev = oldIndex[newKeys[i]];
+                if ((before[prev] ?? "") != (after[i] ?? "")) rawChanged = true;
+                if (prev != i) text.Append("第 ").Append(prev + 1).Append(" 行 → 第 ").Append(i + 1)
+                    .Append(" 行　").AppendLine(DiffRowFields(after[i])[0]);
+            }
+            summary = !rawChanged ? "仅排序变化" : text.Length == 0 ? "仅存储格式不同" : "排序和存储格式不同";
+            return text.ToString();
+        }
+        summary = "新增 " + a + " / 修改 " + c + " / 移除 " + d;
+        for (int i = 0; i < newKeys.Count; i++)
+        {
+            int prev;
+            if (!oldIndex.TryGetValue(newKeys[i], out prev)) prev = -1;
+            AppendDiffRow(text, before, prev, after, i);
+        }
+        for (int i = 0; i < oldKeys.Count; i++)
+            if (!newIndex.ContainsKey(oldKeys[i])) AppendDiffRow(text, before, i, after, -1);
+        return text.ToString();
+    }
+
     void ShowDiffDetailsDialog(IWin32Window owner, string title, Dictionary<string, string[]> targetTables, string sourceDesc)
     {
-        var sb = new StringBuilder();
-        sb.Append("对比基准：").Append(sourceDesc).Append("\r\n");
-        sb.Append("----------------------------------------\r\n\r\n");
-        bool any = false;
+        string direction = sourceDesc + "（前：当前内容 → 后：目标数据）";
+        var summary = new StringBuilder().AppendLine(direction);
+        var headings = new List<string>();
+        var pages = new List<string>();
         for (int i = 0; i < dataTabLabels.Length; i++)
         {
             string tab = dataTabLabels[i];
             string[] targetArr;
             if (!targetTables.TryGetValue(tab, out targetArr) || targetArr == null) continue;
-            var added = new List<string>();
-            var changed = new List<string>();
-            var removed = new List<string>();
-            int a, c, d;
-            ComputeTabDiff(dataTabLists[i], targetArr, out a, out c, out d, added, changed, removed);
-            if (a == 0 && c == 0 && d == 0) continue;
-            any = true;
-            sb.Append("【").Append(tab).Append("】  新增 ").Append(a)
-              .Append(" / 修改 ").Append(c).Append(" / 移除 ").Append(d).Append("\r\n");
-            int limit = 25;
-            for (int k = 0; k < added.Count && k < limit; k++) sb.Append("  + 新增：").Append(added[k]).Append("\r\n");
-            if (added.Count > limit) sb.Append("  … 其余 ").Append(added.Count - limit).Append(" 条新增\r\n");
-            for (int k = 0; k < changed.Count && k < limit; k++) sb.Append("  ~ 修改：").Append(changed[k]).Append("\r\n");
-            if (changed.Count > limit) sb.Append("  … 其余 ").Append(changed.Count - limit).Append(" 条修改\r\n");
-            for (int k = 0; k < removed.Count && k < limit; k++) sb.Append("  - 移除：").Append(removed[k]).Append("\r\n");
-            if (removed.Count > limit) sb.Append("  … 其余 ").Append(removed.Count - limit).Append(" 条移除\r\n");
-            sb.Append("\r\n");
+            if (TabListEquals(dataTabLists[i], targetArr)) continue;
+            string counts;
+            string details = BuildTableDiffPreview(dataTabLists[i], targetArr, out counts);
+            string heading = "【" + tab + "】 " + counts;
+            headings.Add(heading);
+            pages.Add(direction + "\r\n\r\n" + heading + "\r\n" + details);
+            summary.AppendLine(heading);
         }
-        if (!any) sb.Append("当前所有页面条目与目标数据完全一致，没有任何差异。");
+        if (pages.Count == 0) summary.AppendLine("已对比的表没有差异。");
 
         using (var f = new Form())
         {
             f.Text = title;
             f.FormBorderStyle = FormBorderStyle.Sizable;
             f.StartPosition = FormStartPosition.CenterParent;
+            f.AutoScaleMode = AutoScaleMode.None;
             f.MinimumSize = new Size(520, 380);
             f.ClientSize = new Size(640, 480);
             f.Font = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
@@ -1141,16 +1430,40 @@ public partial class MainForm
             var tb = new TextBox();
             tb.Multiline = true;
             tb.ReadOnly = true;
-            tb.ScrollBars = ScrollBars.Both;
-            tb.WordWrap = false;
+            tb.ScrollBars = ScrollBars.Vertical;
+            tb.WordWrap = true;
             tb.Dock = DockStyle.Fill;
-            tb.Font = TrackFont("Consolas", 9.5f, FontStyle.Regular);
-            tb.Text = sb.ToString();
             f.Controls.Add(tb);
+
+            var tables = new ComboBox();
+            tables.DropDownStyle = ComboBoxStyle.DropDownList;
+            tables.Dock = DockStyle.Top;
+            tables.AccessibleName = "选择差异表";
+            tables.Items.Add("全部表 · 变更摘要");
+            tables.Items.AddRange(headings.ToArray());
+            tables.SelectedIndexChanged += delegate
+            {
+                int index = tables.SelectedIndex - 1;
+                tb.Text = index < 0 ? summary.ToString() : pages[index];
+                tb.Select(0, 0);
+                tb.ScrollToCaret();
+            };
+            tables.SelectedIndex = pages.Count == 0 ? 0 : 1;
+            f.Controls.Add(tables);
 
             var bar = new Panel();
             bar.Dock = DockStyle.Bottom;
+            bar.Width = f.ClientSize.Width;
             bar.Height = 46;
+            var copy = new Button();
+            copy.Text = "复制全部变更摘要";
+            copy.SetBounds(12, 8, 154, 30);
+            copy.Enabled = pages.Count > 0;
+            copy.Click += delegate
+            {
+                copy.Text = TrySetClipboardText(summary.ToString()) ? "摘要已复制" : "复制失败，点击重试";
+            };
+            bar.Controls.Add(copy);
             var bClose = new Button();
             bClose.Text = "关闭";
             bClose.DialogResult = DialogResult.OK;
@@ -1271,7 +1584,7 @@ public partial class MainForm
                 bool hasPend = !string.IsNullOrEmpty(paths.PendingData) && File.Exists(paths.PendingData);
                 if (hasPend)
                 {
-                    try { pendingTables = Data.ParseTables(File.ReadAllText(paths.PendingData, Encoding.UTF8)); }
+                    try { pendingTables = ReadReplacementTables(File.ReadAllBytes(paths.PendingData)); }
                     catch { pendingTables = null; }
                 }
 
@@ -1293,7 +1606,7 @@ public partial class MainForm
                             int a, c, d;
                             ComputeTabDiff(dataTabLists[i], pArr, out a, out c, out d, null, null, null);
                             sumAdd += a; sumChg += c; sumDel += d;
-                            diffTxt = (a == 0 && c == 0 && d == 0) ? "与新版一致"
+                            diffTxt = (a == 0 && c == 0 && d == 0) ? (TabListEquals(dataTabLists[i], pArr) ? "与新版一致" : "排序或存储格式不同")
                                 : string.Format("对比新版：新增 {0} / 修改 {1} / 移除 {2}", a, c, d);
                         }
                     }
@@ -1322,6 +1635,11 @@ public partial class MainForm
                 {
                     lblPendingInfo.Text = string.Format("⚠ 检测到已下载的新版数据表（phrases.new.json）：合计新增 {0}、修改 {1}、移除 {2}", sumAdd, sumChg, sumDel);
                     SetDynamicLabelColor(lblPendingInfo, Color.FromArgb(184, 88, 44));
+                }
+                else if (hasPend)
+                {
+                    lblPendingInfo.Text = "新版暂存无法读取或格式无效，请重新拉取数据。当前底表未更改。";
+                    SetDynamicLabelColor(lblPendingInfo, ThemePalette.Warning);
                 }
                 else
                 {
@@ -1356,11 +1674,12 @@ public partial class MainForm
                         var tags = new List<string>();
                         if (bKeys.Contains("custom.txt")) tags.Add("自定义复制");
                         if (bKeys.Contains("pins.txt")) tags.Add("常用收藏");
+                        if (bKeys.Contains(PersonalNotes.FileName)) tags.Add("个人备注");
                         if (bKeys.Contains("data-custom.txt")) tags.Add("指令修改");
                         if (bKeys.Contains("phrases.json")) tags.Add("底表");
                         if (bKeys.Contains("settings.ini")) tags.Add("设置");
                         if (bKeys.Contains("servers.txt")) tags.Add("收藏夹");
-                        if (bKeys.Contains("crosshair.png.b64")) tags.Add("准星图");
+                        if (bKeys.Contains("crosshair.png.b64") || bKeys.Exists(delegate(string k) { return k.StartsWith(CrossAsset, StringComparison.Ordinal); })) tags.Add("准星图");
 
                         var item = new ListViewItem(string.IsNullOrEmpty(cr) ? Path.GetFileNameWithoutExtension(files[i]) : cr);
                         item.SubItems.Add(kd == "auto" ? "自动" : "手动");
@@ -1475,10 +1794,10 @@ public partial class MainForm
                     MessageBox.Show(dlg, "应用失败：" + err, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
-                HotReloadRestoredState(false, true, false, false, false);
+                bool refreshed = HotReloadRestoredState(false, true, false, false, false);
                 refreshTabs();
                 refreshBackups();
-                lblStatusBar.Text = "已应用新版数据到未修改页签，你的自定义页签已保留并自动备份";
+                lblStatusBar.Text = refreshed ? "已应用新版数据到未修改页签，你的自定义页签已保留并自动备份" : "新版已写入，但界面刷新失败，请重启后核对。";
             };
 
             btnApplyAll.Click += delegate
@@ -1496,10 +1815,10 @@ public partial class MainForm
                     MessageBox.Show(dlg, "替换失败：" + err, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
-                HotReloadRestoredState(false, true, false, false, false);
+                bool refreshed = HotReloadRestoredState(false, true, false, false, false);
                 refreshTabs();
                 refreshBackups();
-                lblStatusBar.Text = "已全部更新为新版官方数据并即时刷新";
+                lblStatusBar.Text = refreshed ? "已全部更新为新版官方数据并即时刷新" : "新版已写入，但界面刷新失败，请重启后核对。";
             };
 
             btnDiscardPend.Click += delegate
@@ -1549,7 +1868,7 @@ public partial class MainForm
                 }
                 else
                 {
-                    MessageBox.Show(dlg, "保存备份失败：" + path, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    if (path != null) MessageBox.Show(dlg, "保存备份失败：" + path, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             };
 
@@ -1562,23 +1881,42 @@ public partial class MainForm
                     MessageBox.Show(dlg, "读取备份失败：" + pErr, "无法还原", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
-                bool rC, rO, rP, rSe, rSv, rImg, rPins;
+                bool rC, rO, rP, rSe, rSv, rImg, rPins, rNotes;
                 if (!PromptRestoreChecklistDialog(dlg, "选择要还原的内容", cr, nt, bFiles,
-                    out rC, out rO, out rP, out rSe, out rSv, out rImg, out rPins))
+                    out rC, out rO, out rP, out rSe, out rSv, out rImg, out rPins, out rNotes))
                     return;
 
-                if (!ProtectBeforeChange(dlg, "还原备份前自动保护")) return;
-                string rErr;
-                if (!RestoreBackupFiles(paths.Root, bFiles, rC, rO, rP, rSe, rSv, rImg, out rErr, rPins))
+                string snapshot;
+                if (!CreateBackupSnapshot("auto", "还原备份前自动保护", out snapshot))
                 {
-                    MessageBox.Show(dlg, "还原失败：" + rErr, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show(dlg, "无法创建保护快照，未开始还原：" + snapshot, "备份失败");
                     return;
                 }
-                HotReloadRestoredState(rC, rO || rP, rSe, rSv, rImg);
-                if (rPins) { LoadPins(); UpdateNavBadges(); RefreshFavoritesPage(); Invalidate(true); }
+                string rErr;
+                if (!RestoreBackupFiles(paths.Root, bFiles, rC, rO, rP, rSe, rSv, rImg, out rErr, rPins, rNotes))
+                {
+                    refreshBackups();
+                    lblStatusBar.Text = "还原未完成，部分文件可能已更改。请核对数据。";
+                    MessageBox.Show(dlg, "还原未完成：" + rErr + "\r\n部分文件可能已更改，未自动回滚。请核对数据，必要时从以下快照选择还原：\r\n"
+                        + snapshot + "\r\n快照已脱敏，不含卡片原图和密钥。", "还原未完成", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                if (rNotes) personalNotes = new PersonalNotes(paths.Root);
+                if (rPins) LoadPins();
+                bool refreshed = HotReloadRestoredState(rC, rO || rP, rSe, rSv, rImg) && (!rNotes || !personalNotes.ReadFailed);
+                if (rPins || rC) ExpandLegacyCardPins();
+                if (rNotes || rPins || rO || rP || rC)
+                {
+                    if ((rNotes || rPins) && !rO && !rP) for (int i = 0; i < dataTabLabels.Length; i++) RebuildDataPage(i, false);
+                    RefreshFavoritesPage();
+                    UpdateNavBadges();
+                    Invalidate(true);
+                }
+                if (rPins && pinsReadFailed) refreshed = false;
                 refreshTabs();
                 refreshBackups();
-                lblStatusBar.Text = "已按勾选项还原配置并即时生效（原状态已自动备份）";
+                lblStatusBar.Text = refreshed ? "已按勾选项还原配置并即时生效（原状态已自动备份）" : "文件已还原，但部分内容未能重新加载。请重启后核对。";
+                if (!refreshed) MessageBox.Show(dlg, lblStatusBar.Text, "还原后刷新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             };
 
             btnBakRestore.Click += delegate
@@ -1598,13 +1936,13 @@ public partial class MainForm
                     sfd.Title = "导出完整配置备份";
                     try { sfd.InitialDirectory = paths.Backups; } catch { }
                     if (sfd.ShowDialog(dlg) != DialogResult.OK) return;
-                    SaveSettings();
+                    if (!TrySaveSettings()) { MessageBox.Show(dlg, "无法保存当前设置，已停止导出。请检查权限和磁盘空间。", "导出失败"); return; }
                     string crossImg = (overlay != null) ? overlay.CustomImagePath : "";
                     string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
                     string eErr;
-                    if (CreateBackupArchiveToFile(sfd.FileName, paths.Root, exeDir, crossImg, "manual", "手动导出备份", out eErr))
+                    if (CreateBackupArchiveToFile(sfd.FileName, paths.Root, exeDir, crossImg, "manual", "手动导出备份", out eErr, ConfirmMissingImages))
                         lblStatusBar.Text = "已导出备份包：" + sfd.FileName;
-                    else
+                    else if (eErr != null)
                         MessageBox.Show(dlg, "导出失败：" + eErr, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             };

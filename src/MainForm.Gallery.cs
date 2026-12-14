@@ -15,6 +15,7 @@ public partial class MainForm
     DateTime galleryNextCheck;
     string galleryRemoteHash, galleryLocalHash;
     Action refreshGallery;
+    event Action galleryInstalled;
 
     string GalleryBase()
     {
@@ -104,6 +105,7 @@ public partial class MainForm
                 if (installed != null)
                 {
                     galleryRemoteHash = galleryLocalHash = installed;
+                    if (galleryInstalled != null) galleryInstalled();
                     galleryNextCheck = DateTime.UtcNow.AddMinutes(15);
                     toast.ShowText("离线图鉴已保存，点击「打开离线图鉴」查看");
                 }
@@ -149,7 +151,7 @@ public partial class MainForm
         open.Click += delegate
         {
             if (!File.Exists(path)) { render(); return; }
-            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+            try { using (var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })) { } }
             catch (Exception ex) { Native.LogWarn("Gallery open", ex); toast.ShowText("无法打开图鉴，请用浏览器打开 HTML 文件"); }
         };
         fetch.Click += delegate

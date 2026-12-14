@@ -22,6 +22,11 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "2.0.1|2026-12-15|" +
+            "模型表悬停看双角度预览，右键看大图；可搜索个人备注，收藏能区分同名条目~" +
+            "挤服可设置最后一局等待和重启提醒，满员或连接失败后可更早恢复监测~" +
+            "倒计时翻页键只微调当前阶段，核弹单独校准~" +
+            "准星新增 20 套精选和 RX 码分享；卡片可打包分享、用快捷键粘贴到聊天框",
         "2.0.0|2026-12-13|" +
             "模型表扩充至 522 条，点「下载离线图鉴」即可看图找模型、复制换模指令~" +
             "全局搜索默认跳过模型表，刷人时更好找。点「范围」可重新勾选~" +
@@ -1232,6 +1237,8 @@ public partial class MainForm
                     });
                     if (!DownloadAndVerify(dataUrl, dataSha, updData, null))
                         throw new Exception("数据文件校验不一致（可能下载不完整）");
+                    if (ReadReplacementTables(File.ReadAllBytes(updData)) == null)
+                        throw new InvalidDataException("新版指令表为空或格式无效");
                 }
             }
             catch (Exception ex) { err = ex.Message; }

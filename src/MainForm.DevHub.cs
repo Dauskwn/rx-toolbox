@@ -814,8 +814,8 @@ public partial class MainForm
         if (!ProtectBeforeChange(this, autoBakReason)) return false;
         HotApplyOverrides(tables);   // 立刻生效，不用重启
         if (SaveDataOverrides()) return true;
-        HotReloadRestoredState(false, true, false, false, false);
-        DevSetStatus("未能写入本地修改，已重新读取磁盘数据。");
+        bool refreshed = HotReloadRestoredState(false, true, false, false, false);
+        DevSetStatus(refreshed ? "未能写入本地修改，已重新读取磁盘数据。" : "写入和重新加载均失败，请重启后核对数据。");
         return false;
     }
 
