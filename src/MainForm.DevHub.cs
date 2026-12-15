@@ -834,15 +834,17 @@ public partial class MainForm
         page.Controls.Add(host);
 
         int x = 20, y = 16, w = 700;
-
-        var t1 = new Label();
-        t1.Text = "本地数据";
-        t1.Font = TrackFont("Microsoft YaHei UI", 15f, FontStyle.Bold);
-        t1.ForeColor = Color.FromArgb(26, 58, 104);
-        t1.SetBounds(x, y, w, 34);
-        t1.UseMnemonic = false;
-        host.Controls.Add(t1);
-        y += 38;
+        y = AddAboutSection(host, "开发者连接", x, y, w);
+        int connectionY=y;
+        y+=40;
+        var inbox = new Button { Text="玩家反馈中心",FlatStyle=FlatStyle.Flat };
+        inbox.SetBounds(x,y,134,34);
+        host.Controls.Add(inbox);
+        var hint = new Label { Text="使用版本库密钥查看、搜索和导出双版反馈。联系方式仅管理员可见。",Font=fHint };
+        hint.SetBounds(x+146,y+7,w-146,24);
+        host.Controls.Add(hint);
+        y+=52;
+        y=AddAboutSection(host,"本地指令表",x,y,w);
 
         var t2 = new Label();
         t2.Text = "导入前可查看各表的变化。应用快照会自动备份当前数据。";
@@ -891,18 +893,20 @@ public partial class MainForm
         y += 46;
 
         var tip = new Label();
-        tip.Text = "离线提交：编辑数据后，生成提交包并发送给作者。\r\n在线提交：填写密钥后提交所有表。其他设备需等列表同步后才能看到新版本。";
+        tip.Text = "离线提交：编辑数据后，生成提交包并发送给作者。";
         tip.Font = fHint;
         tip.ForeColor = Color.FromArgb(120, 130, 146);
-        tip.SetBounds(x, y, w, 44);
+        tip.SetBounds(x, y, w, 24);
         tip.UseMnemonic = false;
         host.Controls.Add(tip);
-        y += 50;
+        y += 32;
 
         // ---------- 在线版本库 ----------
         y = AddAboutSection(host, "在线版本库", x, y, w + 10);
 
         LoadHubSettings();
+        int versionsY=y;
+        y=connectionY;
 
         var lbUrl = new Label();
         lbUrl.Text = "服务器";
@@ -913,24 +917,24 @@ public partial class MainForm
         txtHubUrl = new TextBox();
         txtHubUrl.Text = hubUrl;
         txtHubUrl.Font = fHint;
-        txtHubUrl.SetBounds(x + 52, y, 396, 24);
+        txtHubUrl.SetBounds(x + 52, y, 298, 24);
         host.Controls.Add(txtHubUrl);
 
         var lbKey = new Label();
-        lbKey.Text = "密钥";
+        lbKey.Text = "个人密钥";
         lbKey.Font = fHint;
-        lbKey.SetBounds(x + 458, y + 3, 40, 22);
+        lbKey.SetBounds(x + 362, y + 3, 68, 22);
         host.Controls.Add(lbKey);
 
         txtHubKey = new TextBox();
         txtHubKey.Text = hubKey;
         txtHubKey.Font = fHint;
         txtHubKey.UseSystemPasswordChar = true;
-        txtHubKey.SetBounds(x + 496, y, 150, 24);
+        txtHubKey.SetBounds(x + 432, y, 162, 24);
         txtHubUrl.TextChanged += delegate { InvalidateHubContext(); };
         txtHubKey.TextChanged += delegate { InvalidateHubContext(); };
         host.Controls.Add(txtHubKey);
-        y += 34;
+        y=versionsY;
 
         Func<bool> saveHub = delegate
         {
@@ -946,19 +950,23 @@ public partial class MainForm
         bSave.Text = "保存设置";
         bSave.FlatStyle = FlatStyle.Flat;
         bSave.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
-        bSave.SetBounds(x, y, 96, 32);
+        bSave.SetBounds(x+604, connectionY-3, 96, 32);
         bSave.Click += delegate
         {
             if (!saveHub()) return;
             DevSetStatus("服务器设置已保存。");
         };
         host.Controls.Add(bSave);
+        inbox.Click+=delegate {
+            if (String.IsNullOrWhiteSpace(txtHubKey.Text)) { txtHubKey.Focus(); toast.ShowText("请先填写版本库的个人密钥"); return; }
+            if (saveHub()) ShowFeedbackInbox(HubBase(),hubKey);
+        };
 
         var bUp = new Button();
         bUp.Text = "提交完整快照";
         bUp.FlatStyle = FlatStyle.Flat;
         bUp.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
-        bUp.SetBounds(x + 104, y, 118, 32);
+        bUp.SetBounds(x, y, 118, 32);
         bUp.Click += delegate
         {
             if (saveHub()) DevHubUpload();
@@ -969,7 +977,7 @@ public partial class MainForm
         bList.Text = "刷新列表";
         bList.FlatStyle = FlatStyle.Flat;
         bList.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
-        bList.SetBounds(x + 230, y, 96, 32);
+        bList.SetBounds(x + 126, y, 96, 32);
         bList.Click += delegate
         {
             if (saveHub()) DevHubRefresh();
@@ -981,7 +989,7 @@ public partial class MainForm
         bDel.FlatStyle = FlatStyle.Flat;
         bDel.FlatAppearance.BorderColor = Color.FromArgb(232, 190, 190);
         bDel.ForeColor = Color.FromArgb(150, 60, 60);
-        bDel.SetBounds(x + 512, y, 100, 32);
+        bDel.SetBounds(x + 408, y, 100, 32);
         bDel.Click += delegate { DevHubDelete(); };
         host.Controls.Add(bDel);
 
@@ -989,7 +997,7 @@ public partial class MainForm
         bDown.Text = "下载并查看差异…";
         bDown.FlatStyle = FlatStyle.Flat;
         bDown.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
-        bDown.SetBounds(x + 334, y, 170, 32);
+        bDown.SetBounds(x + 230, y, 170, 32);
         bDown.Click += delegate { DevHubDownload(); };
         host.Controls.Add(bDown);
         y += 42;

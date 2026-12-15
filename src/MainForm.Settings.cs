@@ -635,7 +635,7 @@ public partial class MainForm
         cardLogHost.Controls.Add(lblSettingsLogInfo);
 
         chkDevTools = new CheckBox();
-        chkDevTools.Text = "显示开发者工具（校对或提交指令表时使用）";
+        chkDevTools.Text = "显示开发者工具（玩家反馈、指令表与版本库）";
         chkDevTools.Font = fBody;
         chkDevTools.ForeColor = cBody;
         chkDevTools.BackColor = Color.Transparent;

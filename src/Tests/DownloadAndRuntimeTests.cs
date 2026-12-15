@@ -191,6 +191,12 @@ public partial class MainForm
         chk("快照多行与制表符无损往返", mlM.Contains("\n") && mlM.Contains("say\tbye") && mlN == "带说明", Esc0(mlM));
         var hubRows = ParseHubList("{\"ok\":true,\"items\":[{\"id\":\"2026-ab\",\"ts\":\"2026-11-16T12:00:00Z\",\"author\":\"王月\",\"note\":\"含{花括号}备注\",\"size\":2048}]}");
         chk("版本库列表：备注含花括号不丢失", hubRows.Count == 1 && hubRows[0][2] == "含{花括号}备注", "");
+        var reports=new[]{new[]{"1","2026-12-15","玩家版","1.9.2","美化管理","其他","=测试,\"内容\"\r\n第二行","私密联系"}};
+        var reportCsv=FormatFeedback(reports,true,false);
+        var reportJson=(List<object>)MiniJson.Parse(FormatFeedback(reports,false,false));
+        var reportItem=(Dictionary<string,object>)reportJson[0];
+        chk("反馈 CSV 防公式且默认排除联系方式",reportCsv.Contains("\"'=测试,\"\"内容\"\"") && !reportCsv.Contains("私密联系"),"");
+        chk("反馈 JSON 保留正文且仅显式导出联系字段",(string)reportItem["message"]==reports[0][6] && !reportItem.ContainsKey("contact") && FormatFeedback(reports,false,true).Contains("私密联系"),"");
         var sync = new HubReconciliation();
         var nowHub = DateTime.UtcNow;
         sync.Pending.Add(hubRows[0]);

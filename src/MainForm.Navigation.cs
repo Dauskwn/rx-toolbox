@@ -599,6 +599,7 @@ public partial class MainForm
         RegisterNavPage("cross", "屏幕准星", "实战工具", NavIconKind.Crosshair, 0, crossNavPage);
         RegisterNavPage("timer", "倒计时", "实战工具", NavIconKind.Timer, 0, timerNavPage);
         RegisterNavPage("macros", "自定义按键", "实战工具", NavIconKind.Keyboard, 0, macroNavPage);
+        RegisterNavPage("addons", "美化管理", "实战工具", NavIconKind.Layers, 0, addonHost);
 
         LoadFavs();
         FillSrvList();
@@ -609,6 +610,7 @@ public partial class MainForm
     void SwitchNavPage(string key)
     {
         if (string.IsNullOrEmpty(key) || !navPages.ContainsKey(key)) return;
+        if (key == "addons" && !PrepareAddonPage()) { navRail.SelectKey(activeNavKey,false); return; }
         activeNavKey = key;
         SyncActiveDataTarget();
         if (navRail != null) navRail.SelectKey(key, false);
@@ -654,12 +656,14 @@ public partial class MainForm
             lblHeaderSub.Text = "已收藏 " + favList.Length + " 台服务器 · 点击列标题排序";
         else if (activeNavKey == "cross")
             lblHeaderSub.Text = CrossSummary();
+        else if (activeNavKey == "addons")
+            lblHeaderSub.Text = "本地美化包";
         else if (activeNavKey == "timer")
             lblHeaderSub.Text = TimerSummary();
         else if (activeNavKey == "macros")
             lblHeaderSub.Text = MacroSummary();
         else if (activeNavKey == "dev")
-            lblHeaderSub.Text = "导出导入指令表，与在线版本库同步";
+            lblHeaderSub.Text = "玩家反馈 · 本地指令表 · 在线版本库";
         else if (activeNavKey == "settings")
             lblHeaderSub.Text = "外观、快捷搜索、在线选人、热键与备份";
         else if (activeNavKey == "about")

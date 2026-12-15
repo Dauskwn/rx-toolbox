@@ -98,6 +98,7 @@ public partial class MainForm
             TestCustomImages(chk, tmpDir);
             TestJoinAndStatus(chk, tmpDir);
             TestFullDialog(chk);
+            AddonTests.Run(chk, tmpDir);
             ServiceTests.Run(chk, tmpDir);
         }
         catch (Exception ex)
