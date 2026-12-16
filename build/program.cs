@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("RX 工具箱（管理版）")]
 [assembly: AssemblyDescription("GMod 服务器指令速查与辅助工具（管理版）")]
 [assembly: AssemblyCompany("RXToolbox")]
-[assembly: AssemblyVersion("2.0.4.0")]
-[assembly: AssemblyFileVersion("2.0.4.0")]
+[assembly: AssemblyVersion("2.0.5.0")]
+[assembly: AssemblyFileVersion("2.0.5.0")]
 
 static class Program
 {
