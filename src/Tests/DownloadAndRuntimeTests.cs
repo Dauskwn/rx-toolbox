@@ -243,5 +243,31 @@ public partial class MainForm
             && UlxOf("!devforcespawn ^ x", "") == "ulx dev_force_spawn ^ x"
             && UlxOf("!forcescp ^ x", "") == "ulx force_scp ^ x"
             && UlxOf("!forceround", "") == "ulx forceround", "");
+        chk("IsHttpUrl 严格协议与主机校验",
+            IsHttpUrl("https://rx-tools.pages.dev/")
+            && IsHttpUrl("http://example.com/path")
+            && !IsHttpUrl("https://")
+            && !IsHttpUrl("javascript:alert(1)")
+            && !IsHttpUrl("file:///C:/test.txt")
+            && !IsHttpUrl("https://example.com/\r\nevil"), "");
+
+        chk("ImageService 保留网段 IP 校验",
+            ImageService.IsPrivateOrLoopbackIp(IPAddress.Parse("192.0.0.1"))
+            && ImageService.IsPrivateOrLoopbackIp(IPAddress.Parse("192.0.2.1"))
+            && ImageService.IsPrivateOrLoopbackIp(IPAddress.Parse("198.18.0.1"))
+            && ImageService.IsPrivateOrLoopbackIp(IPAddress.Parse("198.19.255.254"))
+            && ImageService.IsPrivateOrLoopbackIp(IPAddress.Parse("198.51.100.1"))
+            && ImageService.IsPrivateOrLoopbackIp(IPAddress.Parse("203.0.113.1"))
+            && ImageService.IsPrivateOrLoopbackIp(IPAddress.Parse("2001:db8::1"))
+            && !ImageService.IsPrivateOrLoopbackIp(IPAddress.Parse("1.1.1.1")), "");
+
+        string validZip = Path.Combine(tmpDir, "archive_valid.zip");
+        File.WriteAllBytes(validZip, new byte[] { 0x50, 0x4B, 0x05, 0x06 });
+        bool archiveOk = false, archiveSlashRejected = false, archiveMissingRejected = false;
+        try { AddonArchive.ValidateArchivePath(validZip); archiveOk = true; } catch { }
+        try { AddonArchive.ValidateArchivePath(validZip + "\\"); } catch (IOException) { archiveSlashRejected = true; }
+        try { AddonArchive.ValidateArchivePath(Path.Combine(tmpDir, "no_such_pack.zip")); } catch (IOException) { archiveMissingRejected = true; }
+        chk("AddonArchive 压缩包路径与末尾反斜杠校验",
+            archiveOk && archiveSlashRejected && archiveMissingRejected, "");
     }
 }

@@ -69,7 +69,7 @@ public partial class MainForm
                 }
                 finally { list.EndUpdate(); }
                 export.Enabled=list.Items.Count>0;
-                status.Text="显示 "+list.Items.Count+" / "+rows.Count+" 条 · "+(admin?"管理员":"协作者 · 不含联系方式")+" · 可用空格组合搜索";
+                status.Text="显示 "+list.Items.Count+" / "+rows.Count+" 条 · 可用空格组合搜索";
                 if (list.Items.Count>0) list.Items[0].Selected=true;
             };
             list.SelectedIndexChanged+=delegate {

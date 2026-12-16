@@ -840,7 +840,7 @@ public partial class MainForm
         var inbox = new Button { Text="玩家反馈中心",FlatStyle=FlatStyle.Flat };
         inbox.SetBounds(x,y,134,34);
         host.Controls.Add(inbox);
-        var hint = new Label { Text="使用版本库密钥查看、搜索和导出双版反馈。联系方式仅管理员可见。",Font=fHint };
+        var hint = new Label { Text="使用版本库密钥查看、搜索和导出双版反馈。",Font=fHint };
         hint.SetBounds(x+146,y+7,w-146,24);
         host.Controls.Add(hint);
         y+=52;

@@ -104,5 +104,21 @@ public partial class MainForm
             && CHANGELOG[0].StartsWith(AppInfo.APP_VERSION_NUM + "|", StringComparison.Ordinal)
             && has180Warn
             && sawWarnLine && strippedWarn.StartsWith("【重要提醒】", StringComparison.Ordinal), "");
+
+        string selfExe = typeof(MainForm).Assembly.Location;
+        string updCopy = Path.Combine(tmpDir, "self_upd_check.exe.upd");
+        string fakeUpd = Path.Combine(tmpDir, "fake_upd_check.exe.upd");
+        File.Copy(selfExe, updCopy, true);
+        File.WriteAllText(fakeUpd, new string('X', 128));
+        string valReason;
+        bool valPass = ValidateUpdateExecutable(updCopy, AppInfo.APP_VERSION_NUM, out valReason);
+        string verReason;
+        bool verReject = !ValidateUpdateExecutable(updCopy, "9.9.9", out verReason);
+        string fakeReason;
+        bool fakeReject = !ValidateUpdateExecutable(fakeUpd, AppInfo.APP_VERSION_NUM, out fakeReason);
+        bool unlockedDelete = false;
+        try { File.Delete(updCopy); unlockedDelete = !File.Exists(updCopy); } catch { }
+        chk("更新包 PE 魔数与 AssemblyName/版别校验且不锁文件句柄",
+            valPass && verReject && fakeReject && unlockedDelete, valReason + " | " + verReason + " | " + fakeReason);
     }
 }
