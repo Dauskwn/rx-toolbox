@@ -19,6 +19,14 @@ using Windows.Storage.Streams;
 public partial class MainForm
 {
     // ---------------- 更新日志 ----------------
+    const string NetworkAndStability203Changes =
+        "新增国内状态中转线路，服务器回合数与自动倒计时加载更快、连接更稳~" +
+        "在线更新与服务器列表接入国内加速源，与原有线路自动互备，改善晚高峰下载慢或断流的问题~" +
+        "修复 GMod 进服加载插件或读图无响应时，自动进服的后台画面识别可能一并卡住的问题~" +
+        "美化管理自动跳过含异常软链接或受限目录的第三方插件，不再因单个无关插件打不开美化库~" +
+        "改善部分压缩包路径、异常文件头与组合暂存清理的兼容性，减少导入报错和残留临时文件~" +
+        "加固自定义卡片与配置保存的落盘保护，提升意见反馈在旧系统网络环境下的提交成功率";
+
     const string AddonReleaseChanges =
         "新增美化管理，拖入 ZIP、RAR、7Z、GMA 或文件夹，也能从本地创意工坊导入~" +
         "可托管已有美化包，将常用搭配保存为方案，点击「应用更改」切换~" +
@@ -54,6 +62,7 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "2.0.3|2026-12-15|" + NetworkAndStability203Changes + "~离线模型图鉴支持原线路与国内备用源自动切换，下载进度显示更稳，并加固版本库密钥的本地保护",
         "2.0.2|2026-12-15|" + AddonReleaseChanges + "~开发者工具新增玩家反馈中心，可用原版本库密钥搜索和导出反馈",
         "2.0.1|2026-12-15|" +
             "更新离线图鉴后，模型表悬停看双角度预览，右键看大图，还可按有无图片筛选~" +
@@ -695,6 +704,35 @@ public partial class MainForm
         }
     }
 
+    internal static byte[] HttpGetBytesWithMirrors(string url, int timeoutMs, string ua, int maxBytes, bool preferOss)
+    {
+        string[] candidates = BuildUpdateCandidateUrls(url, preferOss);
+        Exception last = null;
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            try
+            {
+                return HttpGetBytesWithFallback(candidates[i], timeoutMs, ua, maxBytes);
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+                if (i + 1 < candidates.Length)
+                    Native.Log("http mirror fallback: " + candidates[i] + " -> " + ex.Message);
+            }
+        }
+        if (last != null) throw last;
+        throw new InvalidOperationException("未提供有效下载地址");
+    }
+
+    internal static string HttpGetTextWithMirrors(string url, int timeoutMs, bool preferOss)
+    {
+        byte[] raw = HttpGetBytesWithMirrors(url, timeoutMs, "RXToolbox/" + AppInfo.APP_VERSION_NUM, MAX_TEXT_BYTES, preferOss);
+        using (var ms = new MemoryStream(raw))
+        using (var sr = new StreamReader(ms, Encoding.UTF8, true))
+            return sr.ReadToEnd();
+    }
+
     internal static string HttpGetTextWithFallback(string url, int timeoutMs, string ua)
     {
         byte[] raw = HttpGetBytesWithFallback(url, timeoutMs, ua, MAX_TEXT_BYTES);
@@ -744,6 +782,58 @@ public partial class MainForm
         return IsAllowedUpdateUrl(u, Program.IsDev);
     }
 
+    internal const string OSS_UPDATE_HOST = "rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com";
+    internal const string OSS_ADMIN_BASE = "https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/admin/";
+    internal const string OSS_PLAYER_BASE = "https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/player/";
+
+    internal static string[] BuildUpdateCandidateUrls(string url, bool preferOss)
+    {
+        if (string.IsNullOrEmpty(url)) return new string[0];
+        string trimmed = url.Trim();
+        Uri uri;
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out uri)) return new string[] { trimmed };
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)
+            || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo))
+            return new string[] { trimmed };
+
+        string h = (uri.Host ?? "").ToLowerInvariant();
+        string pq = uri.PathAndQuery ?? "/";
+        string cfUrl = null;
+        string ossUrl = null;
+
+        if (h == "rx-toolbox.pages.dev" || h == "rx-tools.pages.dev")
+        {
+            string rel = pq.StartsWith("/") ? pq.Substring(1) : pq;
+            if (string.IsNullOrEmpty(rel)
+                || rel.StartsWith("api/", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rel, "api", StringComparison.OrdinalIgnoreCase))
+                return new string[] { trimmed };
+            cfUrl = trimmed;
+            ossUrl = (h == "rx-toolbox.pages.dev" ? OSS_ADMIN_BASE : OSS_PLAYER_BASE) + rel;
+        }
+        else if (h == OSS_UPDATE_HOST)
+        {
+            if (pq.StartsWith("/admin/", StringComparison.OrdinalIgnoreCase))
+            {
+                string rel = pq.Substring("/admin/".Length);
+                if (string.IsNullOrEmpty(rel)) return new string[] { trimmed };
+                ossUrl = trimmed;
+                cfUrl = "https://rx-toolbox.pages.dev/" + rel;
+            }
+            else if (pq.StartsWith("/player/", StringComparison.OrdinalIgnoreCase))
+            {
+                string rel = pq.Substring("/player/".Length);
+                if (string.IsNullOrEmpty(rel)) return new string[] { trimmed };
+                ossUrl = trimmed;
+                cfUrl = "https://rx-tools.pages.dev/" + rel;
+            }
+        }
+
+        if (cfUrl != null && ossUrl != null)
+            return preferOss ? new string[] { ossUrl, cfUrl } : new string[] { cfUrl, ossUrl };
+        return new string[] { trimmed };
+    }
+
     internal static bool IsAllowedUpdateUrl(string u, bool allowLoopback)
     {
         if (string.IsNullOrEmpty(u)) return false;
@@ -758,6 +848,12 @@ public partial class MainForm
                 string path = uri.AbsolutePath.TrimEnd('/') + "/";
                 if (path.StartsWith("/Dauskwn/rx-toolbox/releases/", StringComparison.OrdinalIgnoreCase)) return true;
                 return path.StartsWith("/Dauskwn/rx-tools/releases/", StringComparison.OrdinalIgnoreCase);
+            }
+            if (h == OSS_UPDATE_HOST)
+            {
+                string path = uri.AbsolutePath ?? "";
+                if (path.StartsWith("/admin/", StringComparison.OrdinalIgnoreCase)) return true;
+                return path.StartsWith("/player/", StringComparison.OrdinalIgnoreCase);
             }
             if (h == "rx-toolbox.pages.dev") return true;
             return h == "rx-tools.pages.dev"
@@ -791,10 +887,11 @@ public partial class MainForm
         string hInit = (uInit.Host ?? "").ToLowerInvariant();
         string hTarget = (uTarget.Host ?? "").ToLowerInvariant();
         if (hInit != hTarget) return false;
+        if (!uTarget.IsDefaultPort || !string.IsNullOrEmpty(uTarget.UserInfo)) return false;
 
         string pTarget = uTarget.AbsolutePath ?? "";
-        if (hTarget == "rx-tools.pages.dev")
-            return string.Equals(pTarget, "/api/server-status", StringComparison.OrdinalIgnoreCase);
+        if (hTarget == "rx-status-proxy-pcqdkjlaby.cn-hangzhou.fcapp.run")
+            return string.Equals(pTarget, "/", StringComparison.OrdinalIgnoreCase);
         if (hTarget == "neomio.nigigasaki.live")
             return string.Equals(pTarget, "/status.php", StringComparison.OrdinalIgnoreCase);
         return false;
@@ -861,6 +958,22 @@ public partial class MainForm
         throw new InvalidOperationException("更新下载重定向次数过多");
     }
 
+    internal static bool DownloadAndVerifyWithMirrors(string url, string sha, string dest, Action<int> onPercent, bool preferOss)
+    {
+        string[] candidates = BuildUpdateCandidateUrls(url, preferOss);
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            if (DownloadAndVerify(candidates[i], sha, dest, onPercent, false))
+                return true;
+            if (i + 1 < candidates.Length)
+            {
+                if (onPercent != null) onPercent(0);
+                Native.Log("download mirror fallback: " + candidates[i] + " -> " + candidates[i + 1]);
+            }
+        }
+        return false;
+    }
+
     internal static bool DownloadAndVerify(string url, string sha, string dest)
     {
         return DownloadAndVerify(url, sha, dest, null, false);
@@ -911,6 +1024,14 @@ public partial class MainForm
                 {
                     if (we.Status == WebExceptionStatus.ProtocolError) throw;
                     TryDeleteFile(dest, 1);
+                    if (onPercent != null) onPercent(0);
+                    StreamHttpDownload(url, dest, false, onPercent);
+                }
+                catch (IOException ioe)
+                {
+                    if (ioe.Message != null && ioe.Message.Contains("安全上限")) throw;
+                    TryDeleteFile(dest, 1);
+                    if (onPercent != null) onPercent(0);
                     StreamHttpDownload(url, dest, false, onPercent);
                 }
             }
@@ -1268,13 +1389,13 @@ public partial class MainForm
             string err = null;
             try
             {
-                if (!DownloadAndVerify(u, sha, updExe, delegate(int pct)
+                if (!DownloadAndVerifyWithMirrors(u, sha, updExe, delegate(int pct)
                 {
                     SafeBeginInvoke(delegate
                     {
                         if (updBusy) SetUpdState("正在下载新版本… " + pct + "%", Color.FromArgb(60, 90, 140));
                     });
-                }))
+                }, true))
                     throw new Exception("程序文件校验不一致（可能下载不完整）");
                 if (needDownloadData)
                 {
@@ -1284,7 +1405,7 @@ public partial class MainForm
                     {
                         if (updBusy) SetUpdState("正在更新指令表数据…", Color.FromArgb(60, 90, 140));
                     });
-                    if (!DownloadAndVerify(dataUrl, dataSha, updData, null))
+                    if (!DownloadAndVerifyWithMirrors(dataUrl, dataSha, updData, null, true))
                         throw new Exception("数据文件校验不一致（可能下载不完整）");
                     if (ReadReplacementTables(File.ReadAllBytes(updData)) == null)
                         throw new InvalidDataException("新版指令表为空或格式无效");
@@ -1435,14 +1556,14 @@ public partial class MainForm
         updThread = new Thread(delegate()
         {
             string json = null, err = null;
-            // 冷启动 / CDN 抖一下很常见，失败后隔 600ms 再试一次，超时放宽到 12 秒
-            try { json = HttpGetText(url, 12000); }
+            // 优先走 CF Pages（保留活跃统计），超时或异常时自动兜底 OSS；重试时直接 OSS 优先
+            try { json = HttpGetTextWithMirrors(url, 8000, false); }
             catch (Exception)
             {
                 try
                 {
                     System.Threading.Thread.Sleep(600);
-                    json = HttpGetText(url, 12000);
+                    json = HttpGetTextWithMirrors(url, 5000, true);
                 }
                 catch (Exception ex2) { err = ex2.GetType().Name; }
             }

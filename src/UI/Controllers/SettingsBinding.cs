@@ -559,7 +559,7 @@ public partial class MainForm
             {
                 string encKey = ProtectHubKey(hubKey);
                 if (!string.IsNullOrEmpty(encKey)) ini.Set("HubKeyEnc", encKey);
-                else ini.Set("HubKey", hubKey);
+                else Native.Log("ProtectHubKey failed; skipped plaintext HubKey persistence");
             }
             // 收藏轮询的勾选偏好；一个都没勾也要写（表示"用户就是要全不选"）
             var picked = new List<string>();

@@ -1716,7 +1716,7 @@ public partial class MainForm
                     string statusMsg = "";
                     try
                     {
-                        string json = HttpGetText(uUrl, 12000);
+                        string json = HttpGetTextWithMirrors(uUrl, 10000, false);
                         string dUrl = MiniJson.JsonField(json, "dataUrl");
                         string dSha = MiniJson.JsonField(json, "dataSha256");
                         if (!IsAllowedUpdateUrl(dUrl) || string.IsNullOrEmpty(dSha) || dSha.Length != 64)
@@ -1732,7 +1732,7 @@ public partial class MainForm
                         {
                             string tmp = paths.PendingData + ".upd";
                             TryDeleteFile(tmp, 1);
-                            if (!DownloadAndVerify(dUrl, dSha, tmp))
+                            if (!DownloadAndVerifyWithMirrors(dUrl, dSha, tmp, null, true))
                                 throw new Exception("数据表下载或 SHA256 校验失败");
                             string sErr;
                             if (!StagePendingDataFile(tmp, paths.PendingData, out sErr))

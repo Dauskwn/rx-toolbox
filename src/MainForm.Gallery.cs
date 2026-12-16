@@ -28,8 +28,8 @@ public partial class MainForm
 
     static string ReadGalleryHash(string site)
     {
-        string hash = Encoding.ASCII.GetString(HttpGetBytesWithFallback(site + "gallery.sha256?t=" +
-            DateTime.UtcNow.Ticks, 5000, "RXToolbox-Gallery", 256)).Trim();
+        string hash = Encoding.ASCII.GetString(HttpGetBytesWithMirrors(site + "gallery.sha256?t=" +
+            DateTime.UtcNow.Ticks, 6000, "RXToolbox-Gallery", 256, true)).Trim();
         if (!Regex.IsMatch(hash, @"\A[0-9a-f]{64}\z")) throw new InvalidDataException("图鉴清单无效");
         return hash;
     }
@@ -70,7 +70,7 @@ public partial class MainForm
         bool replacing = File.Exists(path);
         string previousHash = galleryLocalHash;
         string site = GalleryBase();
-        refreshGallery();
+        if (refreshGallery != null) refreshGallery();
         ThreadPool.QueueUserWorkItem(delegate
         {
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -87,7 +87,7 @@ public partial class MainForm
                         if (refreshGallery != null) refreshGallery();
                     });
                 };
-                if (!DownloadAndVerify(site + "gallery.bin?v=" + hash, hash, temp, progress))
+                if (!DownloadAndVerifyWithMirrors(site + "gallery.bin?v=" + hash, hash, temp, progress, false))
                     throw new IOException("图鉴下载或校验失败");
                 if (replacing)
                 {
@@ -167,6 +167,7 @@ public partial class MainForm
             CheckGallery(path);
         };
         panel.Disposed += delegate { if (refreshGallery == render) refreshGallery = null; };
+        refreshGallery = render;
         render();
         return panel;
     }
