@@ -75,6 +75,15 @@ public partial class MainForm
         chk("自更新大小校验不符自动拒绝并保留旧版",
             !badSwap && File.ReadAllText(exeF) == "OLD_EXE", badErr);
 
+        string freshData=Path.Combine(updDir,"fresh.json");
+        File.WriteAllText(freshData+".upd","new");
+        using (File.Open(exeF,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            bool applied=ApplySelfUpdateFiles(exeF,updExeF,new FileInfo(updExeF).Length,
+                freshData,freshData+".upd",3,out dummyOldE,out dummyOldD,out badErr);
+            chk("程序被占用时撤回首次写入的底表",!applied && !File.Exists(freshData)
+                && File.ReadAllText(freshData+".upd")=="new",badErr);
+        }
         chk("旧版本文件名迁移识别（仅匹配 RX工具箱 V*.exe）",
             Program.ShouldMigrateLegacyExeName("RX工具箱 V1.7.exe")
             && Program.ShouldMigrateLegacyExeName("rx工具箱 V1.6.2.exe")

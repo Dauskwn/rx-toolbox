@@ -94,6 +94,22 @@ public partial class MainForm
 
     static void TestDataAndBackup(Action<string, bool, string> chk, string tmpDir)
     {
+        string txnRoot=Path.Combine(tmpDir,"restore-rollback");
+        Directory.CreateDirectory(txnRoot);
+        string pinPath=Path.Combine(txnRoot,"pins.txt"), serverPath=Path.Combine(txnRoot,"servers.txt");
+        File.WriteAllText(pinPath,"original");
+        File.WriteAllText(serverPath,"existing");
+        var incomingFiles=new Dictionary<string,byte[]>();
+        incomingFiles["pins.txt"]=Encoding.UTF8.GetBytes("changed");
+        incomingFiles["servers.txt"]=Encoding.UTF8.GetBytes("replacement");
+        string rollbackError;
+        using (File.Open(serverPath,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+        {
+            chk("收藏读取失败与空列表分开",ServerListService.LoadFavorites(serverPath)==null,"");
+            chk("还原服务器失败回退已写入的星标",
+                !RestoreBackupFiles(txnRoot,incomingFiles,false,false,false,false,true,false,out rollbackError,true)
+                && File.ReadAllText(pinPath)=="original",rollbackError);
+        }
         TestPersonalNotes(chk, tmpDir);
         TestSoundBackup(chk, tmpDir);
         string sampleGallery = Path.Combine(tmpDir, "model-lookup.html");
@@ -442,5 +458,18 @@ public partial class MainForm
             pruned == 3
             && Directory.GetFiles(bakSubDir, "*_auto*.rxbak").Length == 2
             && File.Exists(bakPkg), "pruned=" + pruned);
+
+        string sampleStatsJson = "{\"ok\":true,\"fetchedAt\":\"2026-12-16 20:00:00\",\"cached\":true,\"days\":14,"
+            + "\"ossNote\":\"rx-toolbox-logs 已连接\",\"warnings\":[],\"todayWrites\":72,"
+            + "\"merged\":{\"todayChk\":54,\"todayDl\":16,\"recentChk\":386,\"recentDl\":67,\"totalChk\":671,\"totalDl\":94},"
+            + "\"player\":{\"available\":true,\"todayChk\":39,\"todayDl\":7,\"recentChk\":201,\"recentDl\":18,\"totalChk\":350,\"totalDl\":25,\"rawKeys\":586,\"verDist\":[{\"ver\":\"1.8.0\",\"count\":193}],\"dlModeDist\":[{\"mode\":\"updater\",\"count\":23}]},"
+            + "\"admin\":{\"available\":true,\"todayChk\":17,\"todayDl\":9,\"recentChk\":188,\"recentDl\":51,\"totalChk\":324,\"totalDl\":72,\"rawKeys\":727,\"verDist\":[{\"ver\":\"1.9.0\",\"count\":95}],\"dlModeDist\":[{\"mode\":\"updater\",\"count\":62}]},"
+            + "\"daily\":[{\"day\":\"2026-12-16\",\"pChk\":39,\"pDl\":7,\"aChk\":17,\"aDl\":9,\"mChk\":54,\"mDl\":16}],"
+            + "\"r2\":{\"available\":true,\"totalBytes\":35188046,\"capBytes\":8589934592,\"totalCount\":8,\"ips\":[{\"id\":\"1.165.*.*\",\"bytes\":20480,\"count\":1,\"last\":\"2026-12-16T01:00:00Z\"}]}}";
+        var parsedStats = ParseCloudStatsSummary(sampleStatsJson);
+        chk("管理版云端统计响应解析（跨云去重、每日明细与脱敏 R2）",
+            parsedStats != null && parsedStats.Cached && parsedStats.TodayChk == 54 && parsedStats.TotalDl == 94
+            && parsedStats.Player.VerDistText.Contains("1.8.0: 193") && parsedStats.Daily.Count == 1
+            && parsedStats.R2Available && parsedStats.R2Ips.Count == 1 && parsedStats.R2Ips[0].Id == "1.165.*.*", "");
     }
 }

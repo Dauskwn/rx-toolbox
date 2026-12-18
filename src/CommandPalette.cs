@@ -429,10 +429,10 @@ public class PaletteEntry
     public string Alt;
     public string Ulx;
     public string Note;
-    public string TitlePy;
     public PinyinTitle TitlePinyin;
     public string Alias = "";
     public PinyinTitle AliasPinyin;
+    public PinyinTitle NotePinyin;
     public bool IsCustom;
     public bool IsPinned;
     public int RecentOrder;     // 0=最近第1条, -1=非最近
@@ -1065,6 +1065,7 @@ public class CommandPaletteForm : Form
                         else if (e.Alt.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) best = 45;
                         else if (e.Ulx.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) best = 45;
                         else if (e.Note.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) best = 35;
+                        else if (!string.IsNullOrEmpty(e.Note) && PinyinHelper.Matches(e.NotePinyin ?? (e.NotePinyin = PinyinHelper.BuildTitle(e.Note)), kw)) best = 30;
                         else if (e.SourceTab.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0) best = 20;
                     }
 
@@ -1078,10 +1079,8 @@ public class CommandPaletteForm : Form
             }
         }
 
-        scored.Sort(delegate(KeyValuePair<int, PaletteEntry> a, KeyValuePair<int, PaletteEntry> b)
-        {
-            return b.Key.CompareTo(a.Key);
-        });
+        // OrderByDescending 为稳定排序，同分项沿用原表顺序。
+        scored = System.Linq.Enumerable.ToList(System.Linq.Enumerable.OrderByDescending(scored, pair => pair.Key));
 
         var result = new List<PaletteEntry>(Math.Min(maxCount, scored.Count));
         for (int i = 0; i < scored.Count && i < maxCount; i++)

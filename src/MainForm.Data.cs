@@ -55,6 +55,7 @@ public partial class MainForm
     {
         try
         {
+            if (overridesReadFailed) return false;
             var sb = new StringBuilder();
             bool any = false;
             for (int i = 0; i < dataTabLabels.Length; i++)
@@ -1049,7 +1050,8 @@ public partial class MainForm
                                   || ulxs[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                                   || notes[i].IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                                   || PersonalMatches(NoteAt(pageIndex, i), kw)
-                                  || PinyinHelper.Matches(GetCachedPinyinTitle(titles[i]), kw);
+                                  || PinyinHelper.Matches(GetCachedPinyinTitle(titles[i]), kw)
+                                  || (!string.IsNullOrEmpty(notes[i]) && PinyinHelper.Matches(GetCachedPinyinTitle(notes[i]), kw));
                         if (!kwHit) { hit = false; break; }
                     }
                 }

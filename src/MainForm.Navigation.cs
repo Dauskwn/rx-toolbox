@@ -94,7 +94,6 @@ public partial class MainForm
         rowPinKeys[tab] = keys;
         rowPinGroups[tab] = groups;
     }
-    readonly Dictionary<string, string> titlePyCache = new Dictionary<string, string>(StringComparer.Ordinal);
     readonly Dictionary<string, PinyinTitle> titlePinyinCache = new Dictionary<string, PinyinTitle>(StringComparer.Ordinal);
     bool navRailCollapsed = false;
     int paletteOpacityPct = CommandPaletteForm.DefaultOpacityPct;
@@ -110,16 +109,6 @@ public partial class MainForm
     public static string MakePinKey(string sourceTab, string title)
     {
         return (sourceTab ?? "") + "\u0001" + (title ?? "");
-    }
-
-    string GetCachedPinyin(string title)
-    {
-        if (string.IsNullOrEmpty(title)) return "";
-        string py;
-        if (titlePyCache.TryGetValue(title, out py)) return py;
-        py = PinyinHelper.GetInitials(title);
-        titlePyCache[title] = py;
-        return py;
     }
 
     PinyinTitle GetCachedPinyinTitle(string title)
@@ -600,6 +589,7 @@ public partial class MainForm
         RegisterNavPage("timer", "倒计时", "实战工具", NavIconKind.Timer, 0, timerNavPage);
         RegisterNavPage("macros", "自定义按键", "实战工具", NavIconKind.Keyboard, 0, macroNavPage);
         RegisterNavPage("addons", "美化管理", "实战工具", NavIconKind.Layers, 0, addonHost);
+        RegisterNavPage("filter", "画面滤镜", "实战工具", NavIconKind.Theme, 0, CreateFilterPage());
 
         LoadFavs();
         FillSrvList();
@@ -656,6 +646,8 @@ public partial class MainForm
             lblHeaderSub.Text = "已收藏 " + favList.Length + " 台服务器 · 点击列标题排序";
         else if (activeNavKey == "cross")
             lblHeaderSub.Text = CrossSummary();
+        else if (activeNavKey == "filter")
+            lblHeaderSub.Text = "Windows 调色 · 仅在 GMod 前台生效";
         else if (activeNavKey == "addons")
             lblHeaderSub.Text = "本地美化包";
         else if (activeNavKey == "timer")
@@ -989,6 +981,7 @@ public partial class MainForm
                 string group = rowPinGroups[ti][r];
                 var personal = NoteAt(ti, r);
                 string personalText = PersonalText(personal);
+                string mergedNote = WithPersonalNote(JoinNote(group, nt), personal);
                 int rOrd;
                 if (!recentIdx.TryGetValue(pk, out rOrd)) rOrd = -1;
                 list.Add(new PaletteEntry
@@ -999,10 +992,10 @@ public partial class MainForm
                     Body = b,
                     Alt = a,
                     Ulx = ux,
-                    Note = WithPersonalNote(JoinNote(group, nt), personal),
+                    Note = mergedNote,
+                    NotePinyin = string.IsNullOrEmpty(mergedNote) ? null : GetCachedPinyinTitle(mergedNote),
                     Alias = personalText,
                     AliasPinyin = personalText.Length == 0 ? null : GetCachedPinyinTitle(personalText),
-                    TitlePy = GetCachedPinyin(t),
                     TitlePinyin = GetCachedPinyinTitle(t),
                     IsCustom = false,
                     IsPinned = pinnedKeys.Contains(pk),
@@ -1032,7 +1025,6 @@ public partial class MainForm
                 Alt = "",
                 Ulx = "",
                 Note = cardStore[ci].Group,
-                TitlePy = GetCachedPinyin(ct),
                 TitlePinyin = GetCachedPinyinTitle(ct),
                 IsCustom = true,
                 IsPinned = pinnedKeys.Contains(pk),

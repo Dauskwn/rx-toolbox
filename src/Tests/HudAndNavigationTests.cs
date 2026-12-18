@@ -111,24 +111,28 @@ public partial class MainForm
             && PinyinHelper.GetInitials("") == "",
             PinyinHelper.GetInitials("血肉枪"));
 
+        var equalScores = new List<PaletteEntry>();
+        for(int i=0;i<250;i++) equalScores.Add(new PaletteEntry {Title="指令"+i,RecentOrder=-1});
+        var ranked=CommandPaletteForm.ScoreAndFilter(equalScores,"指令",120);
+        chk("全局搜索同分截断保留原表顺序",ranked.Count==120 && ranked[0]==equalScores[0] && ranked[119]==equalScores[119],"");
         var palEntries = new List<PaletteEntry>();
         palEntries.Add(new PaletteEntry
         {
             PinKey = MakePinKey("指令表", "标题精确"),
             SourceTab = "指令表", Title = "标题精确", Body = "!ex", Alt = "", Ulx = "", Note = "",
-            TitlePy = PinyinHelper.GetInitials("标题精确"), IsPinned = false, RecentOrder = -1
+            IsPinned = false, RecentOrder = -1
         });
         palEntries.Add(new PaletteEntry
         {
             PinKey = MakePinKey("物品表", "血肉枪"),
             SourceTab = "物品表", Title = "血肉枪", Body = "!give ^ xrq", Alt = "", Ulx = "", Note = "",
-            TitlePy = PinyinHelper.GetInitials("血肉枪"), IsPinned = false, RecentOrder = -1
+            IsPinned = false, RecentOrder = -1
         });
         palEntries.Add(new PaletteEntry
         {
             PinKey = MakePinKey("角色表", "置顶常用"),
             SourceTab = "角色表", Title = "置顶常用", Body = "!fs ^ mtf", Alt = "", Ulx = "", Note = "",
-            TitlePy = PinyinHelper.GetInitials("置顶常用"), IsPinned = true, RecentOrder = -1
+            IsPinned = true, RecentOrder = -1
         });
         var topPinned = CommandPaletteForm.ScoreAndFilter(palEntries, "", 10);
         var hitPy = CommandPaletteForm.ScoreAndFilter(palEntries, "xrq", 10);
@@ -227,28 +231,28 @@ public partial class MainForm
         {
             PinKey = MakePinKey("物品表", "暗黑步枪"),
             SourceTab = "物品表", Title = "暗黑步枪", Body = "!give ^ ahbq", Alt = "", Ulx = "", Note = "",
-            TitlePy = PinyinHelper.GetInitials("暗黑步枪"), TitlePinyin = PinyinHelper.BuildTitle("暗黑步枪"),
+            TitlePinyin = PinyinHelper.BuildTitle("暗黑步枪"),
             IsPinned = false, RecentOrder = -1
         });
         pyRankEntries.Add(new PaletteEntry
         {
             PinKey = MakePinKey("物品表", "阿卡特突击步枪"),
             SourceTab = "物品表", Title = "阿卡特突击步枪", Body = "!give ^ akt", Alt = "", Ulx = "", Note = "",
-            TitlePy = PinyinHelper.GetInitials("阿卡特突击步枪"), TitlePinyin = PinyinHelper.BuildTitle("阿卡特突击步枪"),
+            TitlePinyin = PinyinHelper.BuildTitle("阿卡特突击步枪"),
             IsPinned = false, RecentOrder = -1
         });
         pyRankEntries.Add(new PaletteEntry
         {
             PinKey = MakePinKey("物品表", "AK47"),
             SourceTab = "物品表", Title = "AK47", Body = "!give ^ ak47", Alt = "", Ulx = "", Note = "",
-            TitlePy = PinyinHelper.GetInitials("AK47"), TitlePinyin = PinyinHelper.BuildTitle("AK47"),
+            TitlePinyin = PinyinHelper.BuildTitle("AK47"),
             IsPinned = false, RecentOrder = -1
         });
         pyRankEntries.Add(new PaletteEntry
         {
             PinKey = MakePinKey("物品表", "机器人"),
             SourceTab = "物品表", Title = "机器人", Body = "!give ^ bot", Alt = "", Ulx = "", Note = "",
-            TitlePy = PinyinHelper.GetInitials("机器人"), TitlePinyin = PinyinHelper.BuildTitle("机器人"),
+            TitlePinyin = PinyinHelper.BuildTitle("机器人"),
             IsPinned = false, RecentOrder = -1
         });
         var rankAk = CommandPaletteForm.ScoreAndFilter(pyRankEntries, "ak", 10);
@@ -256,6 +260,27 @@ public partial class MainForm
         chk("智能拼音：英文标题优先于拼音模糊匹配且混拼命中精确条目",
             rankAk.Count >= 1 && rankAk[0].Title == "AK47"
             && rankJiqr.Count == 1 && rankJiqr[0].Title == "机器人", "");
+
+        var notePyEntries = new List<PaletteEntry>();
+        notePyEntries.Add(new PaletteEntry
+        {
+            PinKey = MakePinKey("角色表", "MEG生化专家"),
+            SourceTab = "角色表", Title = "MEG生化专家", Body = "!forcespawn ^ MEG Chemist", Alt = "", Ulx = "", Note = "化学兵",
+            TitlePinyin = PinyinHelper.BuildTitle("MEG生化专家"),
+            IsPinned = false, RecentOrder = -1
+        });
+        notePyEntries.Add(new PaletteEntry
+        {
+            PinKey = MakePinKey("角色表", "化学测试"),
+            SourceTab = "角色表", Title = "化学测试", Body = "!forcespawn ^ Test", Alt = "", Ulx = "", Note = "示例",
+            TitlePinyin = PinyinHelper.BuildTitle("化学测试"),
+            IsPinned = false, RecentOrder = -1
+        });
+        var hitHuaxue = CommandPaletteForm.ScoreAndFilter(notePyEntries, "huaxue", 10);
+        var hitHxb = CommandPaletteForm.ScoreAndFilter(notePyEntries, "hxb", 10);
+        chk("官方条目备注支持全拼与首字母搜索，且标题优先于备注",
+            hitHuaxue.Count == 2 && hitHuaxue[0].Title == "化学测试" && hitHuaxue[1].Title == "MEG生化专家"
+            && hitHxb.Count == 1 && hitHxb[0].Title == "MEG生化专家", "");
 
         string iq1, iq2, iq3, iq4, iq5;
         bool p1 = CommandPaletteForm.TryParseInlinePlayerQuery("@", out iq1);

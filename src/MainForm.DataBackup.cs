@@ -698,6 +698,27 @@ public partial class MainForm
             err = "无效的目标目录或备份内容";
             return false;
         }
+        // 只回退本次还原涉及的配置。按内容寻址的共享图片和声音不删除。
+        var undo = new Stack<Action>();
+        Action<string> remember = delegate(string path)
+        {
+            byte[] previous = null;
+            try { previous = File.ReadAllBytes(path); }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            undo.Push(delegate
+            {
+                if (previous==null) File.Delete(path);
+                else if (!AtomicWriteBytes(path,previous)) throw new IOException(Path.GetFileName(path));
+            });
+        };
+        Func<string,byte[],bool> writeFile = delegate(string path,byte[] content)
+        {
+            remember(path);
+            if (AtomicWriteBytes(path,content)) return true;
+            undo.Pop(); // 原子替换未提交
+            return false;
+        };
         try
         {
             byte[] sanitizedSettings = null;
@@ -716,31 +737,33 @@ public partial class MainForm
                 byte[] cards = UnpackCardImages(dataDir, files), metadata;
                 files.TryGetValue(CustomStore.MetaName, out metadata);
                 string meta = CustomStore.RebindMetadata(files["custom.txt"], cards, metadata);
-                if (!CustomStore.SavePair(dataDir, meta, delegate { return AtomicWriteBytes(Path.Combine(dataDir, "custom.txt"), cards); }))
+                remember(Path.Combine(dataDir,CustomStore.MetaName));
+                remember(Path.Combine(dataDir,CustomStore.MetaName+".previous"));
+                if (!CustomStore.SavePair(dataDir, meta, delegate { return writeFile(Path.Combine(dataDir, "custom.txt"), cards); }))
                     throw new Exception("写入卡片或分组信息失败");
             }
 
-            if (restorePins && files.ContainsKey("pins.txt") && !AtomicWriteBytes(Path.Combine(dataDir, "pins.txt"), files["pins.txt"]))
+            if (restorePins && files.ContainsKey("pins.txt") && !writeFile(Path.Combine(dataDir, "pins.txt"), files["pins.txt"]))
                 throw new IOException("写入 pins.txt 失败");
 
             if (restoreOverrides && files.ContainsKey("data-custom.txt"))
-                if (!AtomicWriteBytes(Path.Combine(dataDir, "data-custom.txt"), files["data-custom.txt"]))
+                if (!writeFile(Path.Combine(dataDir, "data-custom.txt"), files["data-custom.txt"]))
                     throw new Exception("写入 data-custom.txt 失败");
 
             if (restorePhrases && files.ContainsKey("phrases.json"))
-                if (!AtomicWriteBytes(Path.Combine(dataDir, "phrases.json"), files["phrases.json"]))
+                if (!writeFile(Path.Combine(dataDir, "phrases.json"), files["phrases.json"]))
                     throw new Exception("写入 phrases.json 失败");
 
             if (restoreServers && files.ContainsKey("servers.txt"))
-                if (!AtomicWriteBytes(Path.Combine(dataDir, "servers.txt"), files["servers.txt"]))
+                if (!writeFile(Path.Combine(dataDir, "servers.txt"), files["servers.txt"]))
                     throw new Exception("写入 servers.txt 失败");
 
             if (restoreCrossImg && files.ContainsKey("crosshair.png.b64"))
-                if (!AtomicWriteBytes(Path.Combine(dataDir, "crosshair.png"), files["crosshair.png.b64"]))
+                if (!writeFile(Path.Combine(dataDir, "crosshair.png"), files["crosshair.png.b64"]))
                     throw new Exception("写入 crosshair.png 失败");
 
             // 设置最后提交，避免其他项失败后，退出时仍用内存中的旧配置覆盖已还原文件。
-            if (notesBytes != null && !AtomicWriteBytes(Path.Combine(dataDir, PersonalNotes.FileName), notesBytes))
+            if (notesBytes != null && !writeFile(Path.Combine(dataDir, PersonalNotes.FileName), notesBytes))
                 throw new IOException("写入个人备注失败");
             if (sanitizedSettings != null)
             {
@@ -763,7 +786,7 @@ public partial class MainForm
                         });
                     else if (!hasPresets) sanitizedSettings = Encoding.UTF8.GetBytes(settingsContent + "\r\nCrossImg=" + targetImg + "\r\n");
                 }
-                if (!AtomicWriteBytes(Path.Combine(dataDir, "settings.ini"), sanitizedSettings))
+                if (!writeFile(Path.Combine(dataDir, "settings.ini"), sanitizedSettings))
                     throw new Exception("写入 settings.ini 失败");
             }
             return true;
@@ -771,6 +794,11 @@ public partial class MainForm
         catch (Exception ex)
         {
             err = ex.Message;
+            while (undo.Count>0)
+            {
+                try { undo.Pop()(); }
+                catch (Exception failure) { err+=" 回退失败："+failure.Message; }
+            }
             return false;
         }
     }
@@ -1009,6 +1037,11 @@ public partial class MainForm
         }
 
         var overrides = LoadDataOverrides();
+        if (overridesReadFailed)
+        {
+            MessageBox.Show(this,"读取自定义表失败，已停止更新。解除文件占用后请重启。");
+            return false;
+        }
         return PromptDataUpdateDialog(newVer, overrides, out replaceDataNow, out keepEditedTabs);
     }
 
@@ -1240,7 +1273,9 @@ public partial class MainForm
                 string phrasesFile = (!string.IsNullOrEmpty(paths.Phrases) && File.Exists(paths.Phrases))
                     ? paths.Phrases : Data.SourcePath;
                 if (!string.IsNullOrEmpty(phrasesFile) && !Data.Load(phrasesFile)) throw new IOException("指令表读取失败");
+                overridesReadFailed = false;
                 var overrides = LoadDataOverrides();
+                if (overridesReadFailed) throw new IOException("自定义表读取失败");
                 for (int i = 0; i < dataTabLabels.Length; i++)
                 {
                     string lbl = dataTabLabels[i];
@@ -1263,6 +1298,7 @@ public partial class MainForm
                 favName = new string[0];
                 favMax = new int[0];
                 LoadFavs();
+                if (favoritesReadFailed) throw new IOException("服务器收藏读取失败");
                 FillSrvList();
                 ApplyModeUi();
             }
@@ -1897,7 +1933,7 @@ public partial class MainForm
                 {
                     refreshBackups();
                     lblStatusBar.Text = "还原未完成，部分文件可能已更改。请核对数据。";
-                    MessageBox.Show(dlg, "还原未完成：" + rErr + "\r\n部分文件可能已更改，未自动回滚。请核对数据，必要时从以下快照选择还原：\r\n"
+                    MessageBox.Show(dlg, "还原未完成：" + rErr + "\r\n已尝试回退已写入的配置。请核对数据，必要时从以下快照选择还原：\r\n"
                         + snapshot + "\r\n快照已脱敏，不含卡片原图和密钥。", "还原未完成", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }

@@ -46,7 +46,7 @@ public partial class MainForm : Form
     Button btnAuto;
 
     int slotHasVip = 1;        // 0=无 VIP（避开 8 个预留位，需 >8 空位），1=有 VIP（≥1 空位，默认）
-    int slotPollIdx = 0;       // 0..3 -> 1000, 2000, 3000, 500 ms
+    int slotPollIdx = 3;       // 0..3 -> 1000, 2000, 3000, 500 ms
     int slotAfterMode = 0;     // 0=停止, 1=失败后重试
     volatile bool isClosing = false;
     public static bool IsDark = false;
@@ -347,6 +347,7 @@ public partial class MainForm : Form
         if (m.Msg == 0x0312)   // WM_HOTKEY
         {
             int id = m.WParam.ToInt32();
+            if (id == FilterKeyBase || id == FilterKeyBase+1) { HandleFilterKey(id-FilterKeyBase,m.LParam.ToInt64()); return; }
             if (id >= CardIdBase && id < CardIdBase + 4096) { HandleCardMessage(id, m.LParam.ToInt64()); return; }
             Native.Log("WM_HOTKEY id=" + id + " capturing=" + capturingKey + " off=" + hotkeysOff
                 + " fg=" + ForegroundTitle());
@@ -512,12 +513,12 @@ public partial class MainForm : Form
     }
 
     // ===== 数据表本机覆盖（无损多行与行首 ### 转义保护）=====
+    bool overridesReadFailed;
     Dictionary<string, List<string>> LoadDataOverrides()
     {
         var map = new Dictionary<string, List<string>>();
         try
         {
-            if (string.IsNullOrEmpty(paths.Overrides) || !File.Exists(paths.Overrides)) return map;
             string[] lines = File.ReadAllLines(paths.Overrides, Encoding.UTF8);
             string cur = null;
             var buf = new List<string>();
@@ -536,7 +537,8 @@ public partial class MainForm : Form
             }
             if (cur != null) map[cur] = buf;
         }
-        catch { }
+        catch (FileNotFoundException) { }
+        catch (Exception ex) { overridesReadFailed = true; Native.LogWarn("load overrides", ex); }
         return map;
     }
 
@@ -1042,6 +1044,7 @@ public partial class MainForm : Form
 
         UpdateStartButton();
         UpdateHotkeyToggleButton();
+        UpdateFilterToggle();
         UpdateTimerButtonsStyle();
         UpdateTimerUi();
 
@@ -1239,7 +1242,7 @@ public partial class MainForm : Form
                 if (joinSession.CooldownUntilTicks > 0)
                 {
                     int remCd = joinSession.SlotWatchCooldownRemainSec();
-                    toast.ShowPersistent("自动进服 · 冷却剩余 " + remCd + " 秒 · " + JoinStopHint());
+                    toast.ShowPersistent((joinSession.RosterGuard ? "核对名单 · 剩余 " : "自动进服 · 冷却剩余 ") + remCd + " 秒 · " + JoinStopHint());
                 }
                 else
                 {
@@ -1248,7 +1251,7 @@ public partial class MainForm : Form
             }
             else
             {
-                runningMode = joinSession.OcrHoldSend ? "确认加载中" : joinSession.Typing
+                runningMode = joinSession.OcrHoldSend ? joinSession.HoldText : joinSession.Typing
                     ? ("粘贴 connect · " + tg)
                     : "游戏内连按回车";
                 toast.ShowPersistent("古法挤服 · " + runningMode + " · " + JoinStopHint());
@@ -1266,6 +1269,7 @@ public partial class MainForm : Form
 
     void OnTick(object sender, EventArgs e)
     {
+        TickFilter();
         if (pJoinPanel != null && pJoinPanel.Visible && !isClosing
             && (pJoinPanel.ClientSize.Width != laidW || pJoinPanel.ClientSize.Height != laidH))
             LayoutJoin();
@@ -1365,7 +1369,7 @@ public partial class MainForm : Form
         if (tick != null)
         {
             bool fast = cardPolling || joinSession.Active || countdown.Running || needOverlay || needTimer || anyUnreg || IsMacroTickHighFreqNeeded();
-            int wantInterval = fast || ((timerAutoSync || hotkeysGameOnly) && !hotkeysOff && !capturingKey && IsGameForegroundProcess()) ? 20 : 160;
+            int wantInterval = fast || ((timerAutoSync || hotkeysGameOnly) && !hotkeysOff && !capturingKey && IsGameForegroundProcess()) ? 20 : (filterInGame ? 64 : 160);
             if (tick.Interval != wantInterval) tick.Interval = wantInterval;
         }
 
@@ -1425,6 +1429,11 @@ public partial class MainForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        var failedFiles = new List<string>();
+        if (settingsReloadFailed) failedFiles.Add("设置");
+        if (favoritesReadFailed) failedFiles.Add("服务器收藏");
+        if (overridesReadFailed) failedFiles.Add("自定义表");
+        if (failedFiles.Count > 0) toast.ShowText(string.Join("、",failedFiles)+"读取失败，已禁止覆盖。解除文件占用后请重启。");
         PrepareInfoPages();
         Native.SetDarkTitleBar(Handle, IsDark);
         Native.ShowWindow(Handle, 5);
@@ -1671,6 +1680,8 @@ public partial class MainForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         isClosing = true;
+        ReleaseFilterKeys();
+        StopFilter(true);
         try
         {
             ReleaseAllActiveMacros("close");

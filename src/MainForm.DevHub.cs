@@ -840,8 +840,11 @@ public partial class MainForm
         var inbox = new Button { Text="玩家反馈中心",FlatStyle=FlatStyle.Flat };
         inbox.SetBounds(x,y,134,34);
         host.Controls.Add(inbox);
-        var hint = new Label { Text="使用版本库密钥查看、搜索和导出双版反馈。",Font=fHint };
-        hint.SetBounds(x+146,y+7,w-146,24);
+        var bCloud = new Button { Text="云端监控看板",FlatStyle=FlatStyle.Flat };
+        bCloud.SetBounds(x+144,y,134,34);
+        host.Controls.Add(bCloud);
+        var hint = new Label { Text="使用版本库密钥查看反馈与云端状态。",Font=fHint };
+        hint.SetBounds(x+290,y+7,w-290,24);
         host.Controls.Add(hint);
         y+=52;
         y=AddAboutSection(host,"本地指令表",x,y,w);
@@ -960,6 +963,10 @@ public partial class MainForm
         inbox.Click+=delegate {
             if (String.IsNullOrWhiteSpace(txtHubKey.Text)) { txtHubKey.Focus(); toast.ShowText("请先填写版本库的个人密钥"); return; }
             if (saveHub()) ShowFeedbackInbox(HubBase(),hubKey);
+        };
+        bCloud.Click+=delegate {
+            if (String.IsNullOrWhiteSpace(txtHubKey.Text)) { txtHubKey.Focus(); toast.ShowText("请先填写版本库的个人密钥"); return; }
+            if (saveHub()) ShowCloudDashboard(HubBase(),hubKey);
         };
 
         var bUp = new Button();
