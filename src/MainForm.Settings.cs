@@ -18,6 +18,7 @@ public partial class MainForm
 
     RxSegmentedControl segSettingsTheme;
     CheckBox chkSettingsNavCollapsed;
+    CheckBox chkEnhancedScaling;
     TextBox txtSettingsMySteam;
     RxSegmentedControl segSettingsPaletteDock;
     NumericUpDown nSettingsPaletteOpacity;
@@ -193,7 +194,7 @@ public partial class MainForm
         };
 
         // 1. 外观与窗口
-        Panel cardAppear = makeCard("外观与窗口", "主题、启动页与托盘设置", 148);
+        Panel cardAppear = makeCard("外观与窗口", "主题、缩放、启动页与托盘设置", 178);
         var startupTitle = new Label { Text = "启动页：", Font = fSmall, BackColor = Color.Transparent };
         startupTitle.SetBounds(376, 87, 76, 22);
         startupPage = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = fSmall };
@@ -288,6 +289,20 @@ public partial class MainForm
             SaveSettings();
         };
         cardAppear.Controls.Add(chkCloseToTray);
+
+        chkEnhancedScaling = new CheckBox { Font = fSmall, ForeColor = cBody, BackColor = Color.Transparent,
+            Enabled = Native.SupportsGdiScaling() };
+        chkEnhancedScaling.Text = chkEnhancedScaling.Enabled
+            ? "增强界面清晰度（实验）  改善高分屏缩放时的文字显示，重启工具箱后生效"
+            : "增强界面清晰度（当前系统不支持）";
+        chkEnhancedScaling.SetBounds(16, 144, 600, 24);
+        chkEnhancedScaling.CheckedChanged += delegate
+        {
+            if (suppressSettingsUi || suppressSettingsSave) return;
+            enhancedScaling = chkEnhancedScaling.Checked;
+            SaveSettings();
+        };
+        cardAppear.Controls.Add(chkEnhancedScaling);
 
         // 2. 快捷搜索与在线选人
         Panel cardSearch = makeCard("全局搜索与在线选人", "搜索窗口、游戏昵称与选人偏好", 162);
@@ -733,6 +748,7 @@ public partial class MainForm
             toastOptions[3].SelectedIndex = toast.OpacityIndex;
             if (segSettingsTheme != null)
                 segSettingsTheme.SetSelectedSilent(ModeToSettingsThemeIndex(themeMode));
+            if (chkEnhancedScaling != null) chkEnhancedScaling.Checked = enhancedScaling;
             if (chkSettingsNavCollapsed != null)
                 chkSettingsNavCollapsed.Checked = navRailCollapsed;
             if (chkCloseToTray != null)
