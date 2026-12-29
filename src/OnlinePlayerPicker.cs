@@ -730,7 +730,7 @@ public class OnlinePlayerPickerForm : Form
             cmbServer.SelectedIndex = initIdx;
             suppressServerChange = false;
             currentAddr = servers[initIdx].Addr;
-            LoadServerPlayersAsync(currentAddr, false);
+            Shown += delegate { if (querySeq == 0) LoadServerPlayersAsync(currentAddr, false); };
         }
         else
         {
@@ -793,12 +793,20 @@ public class OnlinePlayerPickerForm : Form
         if (btnCopyRaw != null) btnCopyRaw.Enabled = has;
     }
 
+    // 只对检索副本做 NFC 组合。发送和复制仍使用服务器原名。
+    static string SearchName(string value)
+    {
+        try { return value.Normalize(); }
+        catch (ArgumentException) { return value; } // 输入法或粘贴产生不完整的代理对
+    }
+
     public static List<A2SPlayerInfo> FilterAndSort(List<A2SPlayerInfo> source, string query, bool hideBots, int sortMode)
     {
         var result = new List<A2SPlayerInfo>();
         if (source == null || source.Count == 0) return result;
 
-        string q = (query ?? "").Trim();
+        string rawQuery = (query ?? "").Trim();
+        string q = SearchName(rawQuery);
         bool hasQ = q.Length > 0;
         var scored = hasQ ? new List<KeyValuePair<A2SPlayerInfo, int>>() : null;
 
@@ -816,8 +824,13 @@ public class OnlinePlayerPickerForm : Form
 
             int sc = 0;
             string nm = p.Name ?? "";
-            int idx = nm.IndexOf(q, StringComparison.OrdinalIgnoreCase);
-            if (idx == 0) sc = 120;
+            string normalized = SearchName(nm);
+            int idx = normalized.IndexOf(q, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0 && (normalized != nm || rawQuery != q))
+                idx = nm.IndexOf(rawQuery, StringComparison.OrdinalIgnoreCase);
+            if (nm == rawQuery) sc = 150;
+            else if (normalized.Equals(q, StringComparison.OrdinalIgnoreCase)) sc = 140;
+            else if (idx == 0) sc = 120;
             else if (idx > 0) sc = 100;
             else
             {

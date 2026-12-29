@@ -18,6 +18,90 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
+    static void TestSettingsLifecycle(Action<string, bool, string> chk, string tmpDir)
+    {
+        string dir = Path.Combine(tmpDir, "startup");
+        Directory.CreateDirectory(dir);
+        var local = new AppPaths(dir);
+        string commitPath = Path.Combine(dir, "locked.txt");
+        File.WriteAllText(commitPath, "original");
+        int writes = 0;
+        using (var lockedFile = File.Open(commitPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            bool ok = TextFile.AtomicWrite(commitPath, delegate(Stream stream) { writes++; stream.WriteByte(1); });
+            chk("提交冲突不会重放写入委托或覆盖原文件", !ok && writes == 1 && File.ReadAllText(commitPath) == "original", "");
+        }
+        chk("解除占用后可以继续保存", TextFile.AtomicWriteText(commitPath,"ready") && File.ReadAllText(commitPath) == "ready", "");
+        string wakeTitle = "RX 工具箱 " + AppInfo.APP_VERSION + AppInfo.APP_EDITION_SUFFIX;
+        chk("托盘唤醒只匹配同版正式主窗口", Native.IsEditionMainTitle(wakeTitle)
+            && !Native.IsEditionMainTitle(wakeTitle + " · DEV") && !Native.IsEditionMainTitle("倒计时")
+            && !Native.IsEditionMainTitle(wakeTitle + "（玩家版）"), "");
+        var ini = new SettingsStore();
+        ini.Set("MySteamName","RX\r\nsecond line\0");
+        ini.Set("AutoUpdate",0);
+        chk("昵称不会在设置里另起一行",ini.Save(local.Settings) &&
+            File.ReadAllLines(local.Settings).Length == 2 && !File.ReadAllText(local.Settings).Contains("\0"),"");
+        const string address = "127.0.0.1:27015";
+        string png = Path.Combine(dir, "sample.png");
+        using (var image = new Bitmap(24,24))
+        {
+            using (var g = Graphics.FromImage(image)) g.Clear(Color.Green);
+            image.Save(png,System.Drawing.Imaging.ImageFormat.Png);
+        }
+        File.WriteAllText(local.Favorites,address+"|Example|\r\n");
+        ini.Set("NavCollapsed",1);
+        ini.Set("Checked",address);
+        ini.Set("CrossImg",png);
+        ini.Set("HubKeyEnc","dpapi:unreadable");
+        ini.Set("RecentTargets","旧昵称|玩家");
+        ini.Save(local.Settings);
+        using (var mf = new MainForm(null,new [] { "测试" }, new [] { new string[0] },dir))
+        {
+            var rule = mf.keyMacros[0];
+            int oldTrigger = rule.TriggerVk, oldMod = rule.TriggerMod;
+            rule.TriggerVk = mf.filterKeys[0] / 16;
+            rule.TriggerMod = mf.filterKeys[0] % 16;
+            bool filterConflict = mf.MacroConflictAt(0).Length > 0;
+            rule.TriggerVk = rule.TargetVks[0]; rule.TriggerMod = 2;
+            chk("按住宏识别滤镜快捷键和带修饰键的自触发",filterConflict && mf.MacroConflictAt(0).Length > 0,"");
+            rule.TriggerVk = oldTrigger; rule.TriggerMod = oldMod;
+            string disk = File.ReadAllText(local.Settings);
+            chk("收起导航启动时保留准星图片和已选服务器", !mf.settingsReloadFailed &&
+                mf.overlay.CustomImagePath == png && disk.Contains("CrossImg="+png) && disk.Contains("Checked="+address), "");
+            int before = mf.origFore.Count;
+            for (int i=0; i<10; i++)
+                using (var dlg = new Form())
+                {
+                    dlg.Controls.Add(new Button());
+                    mf.ThemeDialog(dlg);
+                }
+            chk("连续释放十个对话框后主题字典回到原大小",mf.origFore.Count == before, "");
+            bool legacy = mf.recentTargets.Count == 2;
+            mf.SetGlobalTarget("한글 | 玩家",true);
+            mf.recentTargets.Clear();
+            chk("历史昵称兼容旧列表和带竖线的完整名称",legacy && mf.LoadSettings() &&
+                mf.recentTargets.Count == 3 && mf.recentTargets[0] == "한글 | 玩家", "");
+            chk("无法解密时保存其他设置仍保留密文",File.ReadAllText(local.Settings).Contains("HubKeyEnc=dpapi:unreadable"),"");
+            string snapshot;
+            mf.settingsReloadFailed = true;
+            byte[] original = File.ReadAllBytes(local.Settings);
+            bool busy;
+            using (var locked = File.Open(local.Settings,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                busy = !mf.PrepareSettingsForBackup();
+            bool saved = mf.CreateBackupSnapshot("auto","读取恢复测试",out snapshot);
+            chk("短暂占用解除后可备份磁盘设置且不覆盖原文件",busy && saved && File.Exists(snapshot) &&
+                Convert.ToBase64String(original) == Convert.ToBase64String(File.ReadAllBytes(local.Settings)), "");
+            string error;
+            var files = new Dictionary<string,byte[]> {
+                { "settings.ini",Encoding.UTF8.GetBytes("ThemeMode=1\r\nHubKeyEnc=dpapi:foreign\r\n") }
+            };
+            mf.hkVk[1] = (int)Keys.F2;
+            bool restored = RestoreBackupFiles(dir,files,false,false,false,true,false,false,out error);
+            chk("还原旧设置保留本机密文且缺省热键恢复默认",restored && mf.LoadSettings()
+                && mf.preservedHubCipher == "dpapi:unreadable" && mf.hkVk[1] == HKDefVk[1] && mf.themeMode == 1,error);
+        }
+    }
+
     static void TestGeneral(Action<string, bool, string> chk)
     {
         // ---- 1. 条目编码/解析往返 ----
@@ -74,6 +158,9 @@ public partial class MainForm
         chk("版本 1.5.9 < 1.6.0", CompareVersion("1.5.9", "1.6.0") < 0, "");
 
                 // ---- 5.4 目标名替换 ----
+        chk("游戏进程识别兼容 x64 且不匹配相似名称", Native.IsGmodProcess("GMod_X64")
+            && Native.IsGmodProcess("gmod_win64") && !Native.IsGmodProcess("gmod_helper"), "");
+        chk("目标名：模板已有引号时不重复包裹", ApplyCustomTarget("!tp \"{target}\" ^","a;b") == "!tp \"a;b\" \"a;b\"", "");
         chk("目标名：普通替换", ApplyTargetName("!strip ^", "暮嵐") == "!strip 暮嵐", ApplyTargetName("!strip ^", "暮嵐"));
         chk("目标名：含空格加引号", ApplyTargetName("!strip ^", "John Smith") == "!strip \"John Smith\"", ApplyTargetName("!strip ^", "John Smith"));
         chk("目标名：已带引号不重复加", ApplyTargetName("!strip ^", "\"A B\"") == "!strip \"A B\"", "");
@@ -81,6 +168,10 @@ public partial class MainForm
         chk("目标名：没有 ^ 不动", ApplyTargetName("stopsound", "X") == "stopsound", "");
         chk("目标名：多个 ^ 全部替换", ApplyTargetName("!cmd ^ ^", "X") == "!cmd X X", ApplyTargetName("!cmd ^ ^", "X"));
         chk("目标名：含分号自动加引号防控制台断句", ApplyTargetName("!tp ^", "a;b") == "!tp \"a;b\"", ApplyTargetName("!tp ^", "a;b"));
+        chk("不生成含内部引号或控制字符的目标指令，保留不涉及目标的文本",
+            ApplyTargetName("!tp ^","A\"B") == "" && ApplyCustomTarget("!tp {target}","A\nB") == ""
+            && ApplyCustomTarget("普通文本","A\nB") == "普通文本" && ForceQuoteTargetName("A\"B") == ""
+            && ApplyTargetName("!tp ^","한글 | 玩家") == "!tp \"한글 | 玩家\"", "");
 
         var pkt = new List<byte>();
         pkt.AddRange(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0x44, 4 });
@@ -104,6 +195,47 @@ public partial class MainForm
             && parsedPls[1].Name == "若葉 睦" && parsedPls[1].DurationSec == 12
             && parsedPls[2].Name == "♯###503" && parsedPls[2].DurationSec == 3600
             && truncPls.Count == 0, "");
+
+        string jamoName = "한국".Normalize(NormalizationForm.FormD);
+        pkt.Clear();
+        pkt.AddRange(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0x44, 3 });
+        addPl(0, "한국인", 0, 1);
+        addPl(1, jamoName, 0, 50);
+        addPl(2, "한국어", 0, 100);
+        var korean = ServerQueryService.ParseA2SPlayersPayload(pkt.ToArray());
+        bool exactFirst = true;
+        for (int mode = 0; mode < 3; mode++)
+        {
+            var hits = OnlinePlayerPickerForm.FilterAndSort(korean, "한국", true, mode);
+            exactFirst &= hits.Count == 3 && hits[0].Name == jamoName;
+        }
+        chk("韩文组合与分解写法互搜，三种排序均完整昵称优先", exactFirst &&
+            OnlinePlayerPickerForm.FilterAndSort(korean, jamoName, true, 0).Count == 3, "");
+        var context = new PalettePlayerContext {
+            Servers = new List<OnlineServerEntry> { new OnlineServerEntry { Addr = "test" } },
+            Cache = new Dictionary<string, OnlinePlayerCache> {
+                { "test", new OnlinePlayerCache { Players = korean, FetchedAt = DateTime.Now } }
+            }
+        };
+        string pickedName = null, copiedName = null;
+        context.OnTargetChanged = delegate(string name) { pickedName = name; };
+        context.OnCopyPlayerName = delegate(string name, bool quoted) { copiedName = name; };
+        using (var palette = new CommandPaletteForm(null, "", null, null, null, 100, null, 0, null, false, context))
+        {
+            const BindingFlags privateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+            var input = (TextBox)typeof(CommandPaletteForm).GetField("txtQuery", privateInstance).GetValue(palette);
+            var processKey = typeof(CommandPaletteForm).GetMethod("ProcessCmdKey", privateInstance);
+            input.Text = "＠　한";
+            input.Text += "국";
+            processKey.Invoke(palette, new object[] { new Message(), Keys.Enter });
+            input.Text = "@한국";
+            processKey.Invoke(palette, new object[] { new Message(), Keys.Shift | Keys.Enter });
+        }
+        chk("Alt+K 全角＠选人和半角 @ 复制均保留服务器原始韩文", pickedName == jamoName && copiedName == jamoName, "");
+        korean.Add(new A2SPlayerInfo { Name = "한국", DurationSec = 200 });
+        chk("规范化同名不合并，原文完全相同的玩家优先",
+            OnlinePlayerPickerForm.FilterAndSort(korean, "한국", true, 0)[0].Name == "한국" &&
+            OnlinePlayerPickerForm.FilterAndSort(korean, jamoName, true, 1)[0].Name == jamoName, "");
 
         var fpSrc = new List<A2SPlayerInfo>();
         fpSrc.Add(new A2SPlayerInfo { Name = "Bot15", DurationSec = 500, IsBot = true });

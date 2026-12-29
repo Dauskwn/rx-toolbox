@@ -282,6 +282,19 @@ public partial class MainForm
             hitHuaxue.Count == 2 && hitHuaxue[0].Title == "化学测试" && hitHuaxue[1].Title == "MEG生化专家"
             && hitHxb.Count == 1 && hitHxb[0].Title == "MEG生化专家", "");
 
+        var pickerCache = new Dictionary<string, OnlinePlayerCache> {
+            { "test", new OnlinePlayerCache { FetchedAt = DateTime.Now, Players = new List<A2SPlayerInfo>() } }
+        };
+        using (var picker = new OnlinePlayerPickerForm(
+            new List<OnlineServerEntry> { new OnlineServerEntry { Addr = "test", Label = "测试" } },
+            "test", "", true, 0, pickerCache, null, null, null, null))
+        {
+            const BindingFlags pickerFlags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var queryCount = typeof(OnlinePlayerPickerForm).GetField("querySeq", pickerFlags);
+            bool deferred = (int)queryCount.GetValue(picker) == 0;
+            typeof(Form).GetMethod("OnShown", pickerFlags).Invoke(picker, new object[] { EventArgs.Empty });
+            chk("在线选人首次查询延后至 Shown，构造时不查询", deferred && (int)queryCount.GetValue(picker) == 1, "");
+        }
         string iq1, iq2, iq3, iq4, iq5;
         bool p1 = CommandPaletteForm.TryParseInlinePlayerQuery("@", out iq1);
         bool p2 = CommandPaletteForm.TryParseInlinePlayerQuery("@张三", out iq2);

@@ -1,60 +1,32 @@
-﻿# 统一改版本号：src/MainForm.Core.cs (APP_VERSION + APP_VERSION_NUM) + build/program.cs + VERSION / VERSION_PLAYER
-# 用法：
-#   pwsh -File build\bump-version.ps1 1.9.1                # 默认升级管理版 (VERSION)
-#   pwsh -File build\bump-version.ps1 1.8.1 -Edition Player # 独立升级玩家版 (VERSION_PLAYER)
+# 公开版每个仓库只构建一个版别。
 param(
     [Parameter(Mandatory=$true)][string]$ver,
-    [ValidateSet("Admin", "Player")][string]$Edition = "Admin"
+    [ValidateSet('Admin','Player')][string]$Edition = 'Admin'
 )
-
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+if ($Edition -ne 'Admin') { throw '请在对应版别的仓库中升版。' }
+if ($ver -notmatch '^[0-9]+\.[0-9]+(\.[0-9]+)?$') { throw '示例版本号为 1.7 或 1.7.5' }
+if ($ver.Split('.').Count -eq 2) { $ver += '.0' }
+foreach ($part in $ver.Split('.')) {
+    if ([int]$part -gt 65534) { throw '版本分段不能超过 65534' }
+}
 $root = Split-Path $PSScriptRoot -Parent
-Set-Location $root
-
-if ($ver -notmatch '^\d+\.\d+(\.\d+)?$') { throw "版本号格式应为 1.7 或 1.7.5" }
-$ver3 = if ($ver -match '^\d+\.\d+$') { "$ver.0" } else { $ver }
-$isAdmin = ($Edition -eq "Admin")
-
-$core = Join-Path $root "src\MainForm.Core.cs"
-$prog = Join-Path $root "build\program.cs"
-$vf   = Join-Path $root ($isAdmin ? "VERSION" : "VERSION_PLAYER")
-
-$today = Get-Date -Format 'yyyy-MM-dd'
-$c = [IO.File]::ReadAllText($core, [Text.Encoding]::UTF8)
-if ($c -match '(?s)APP_VERSION\s*=\s*"V[\d\.]+"[^\r\n]*\r?\n#else') {
-    if ($isAdmin) {
-        $new = [regex]::Replace($c, '(?s)(#if ADMIN_EDITION\s*\r?\n\s*public const string APP_VERSION\s*=\s*"V)[\d\.]+(")', '${1}' + $ver3 + '${2}')
-        $new = [regex]::Replace($new, '(?s)(#if ADMIN_EDITION\s*\r?\n(?:(?!#endif)[^\r\n]*\r?\n)*?\s*public const string APP_VERSION_NUM\s*=\s*")[\d\.]+(")', '${1}' + $ver3 + '${2}')
-    } else {
-        $new = [regex]::Replace($c, '(?s)(APP_VERSION\s*=\s*"V[\d\.]+"\s*;\s*\r?\n#else\s*\r?\n\s*public const string APP_VERSION\s*=\s*"V)[\d\.]+(")', '${1}' + $ver3 + '${2}')
-        $new = [regex]::Replace($new, '(?s)(APP_VERSION_NUM\s*=\s*"[\d\.]+"\s*;\s*\r?\n#else\s*\r?\n(?:(?!#endif)[^\r\n]*\r?\n)*?\s*public const string APP_VERSION_NUM\s*=\s*")[\d\.]+(")', '${1}' + $ver3 + '${2}')
-    }
-} else {
-    $new = [regex]::Replace($c, 'APP_VERSION\s*=\s*"V[\d\.]+"', 'APP_VERSION = "V' + $ver3 + '"')
-    $new = [regex]::Replace($new, 'APP_VERSION_NUM\s*=\s*"[\d\.]+"', 'APP_VERSION_NUM = "' + $ver3 + '"')
+$core = Join-Path $root 'src/Core/AppInfo.cs'
+$program = Join-Path $root 'build/program.cs'
+function Set-VersionField([string]$text, [string]$pattern, [string]$value) {
+    if ([regex]::Matches($text,$pattern).Count -ne 1) { throw "版本字段缺失或重复 $pattern" }
+    return [regex]::Replace($text,$pattern,('${1}' + $value + '"'))
 }
-$new = [regex]::Replace($new, 'APP_BUILD_DATE\s*=\s*"[\d\-]+"', 'APP_BUILD_DATE = "' + $today + '"')
-if ($new -eq $c -and $c -notmatch 'APP_VERSION\s*=\s*"V') { throw "src\MainForm.Core.cs 里找不到 APP_VERSION" }
-[IO.File]::WriteAllText($core, $new, (New-Object Text.UTF8Encoding $false))
-
-$p = [IO.File]::ReadAllText($prog, [Text.Encoding]::UTF8)
-if ($p -match '(?s)#if ADMIN_EDITION\s*\r?\n\s*\[assembly: AssemblyVersion') {
-    if ($isAdmin) {
-        $p = [regex]::Replace($p, '(?s)(#if ADMIN_EDITION\s*\r?\n\s*\[assembly: AssemblyVersion\(")[\d\.]+("\)\]\s*\r?\n\s*\[assembly: AssemblyFileVersion\(")[\d\.]+("\)\])', '${1}' + $ver3 + '.0${2}' + $ver3 + '.0${3}')
-    } else {
-        $p = [regex]::Replace($p, '(?s)(#else\s*\r?\n\s*\[assembly: AssemblyVersion\(")[\d\.]+("\)\]\s*\r?\n\s*\[assembly: AssemblyFileVersion\(")[\d\.]+("\)\])', '${1}' + $ver3 + '.0${2}' + $ver3 + '.0${3}')
-    }
-} else {
-    $p = [regex]::Replace($p, 'AssemblyVersion\("[\d\.]+"\)',     'AssemblyVersion("' + $ver3 + '.0")')
-    $p = [regex]::Replace($p, 'AssemblyFileVersion\("[\d\.]+"\)', 'AssemblyFileVersion("' + $ver3 + '.0")')
+$info = [IO.File]::ReadAllText($core)
+$info = Set-VersionField $info '(APP_VERSION\s*=\s*"V)[\d.]+"' $ver
+$info = Set-VersionField $info '(APP_VERSION_NUM\s*=\s*")[\d.]+"' $ver
+$info = Set-VersionField $info '(APP_BUILD_DATE\s*=\s*")[\d-]+"' (Get-Date -Format yyyy-MM-dd)
+$entry = [IO.File]::ReadAllText($program)
+foreach ($field in 'AssemblyVersion','AssemblyFileVersion') {
+    $entry = Set-VersionField $entry ('(' + $field + '\(")[\d.]+"') "$ver.0"
 }
-[IO.File]::WriteAllText($prog, $p, (New-Object Text.UTF8Encoding $false))
-
-[IO.File]::WriteAllText($vf, $ver3 + "`r`n", (New-Object Text.UTF8Encoding $false))
-
-Write-Output ("  Edition         = " + $Edition)
-Write-Output ("  APP_VERSION     = V" + $ver3)
-Write-Output ("  APP_VERSION_NUM = " + $ver3)
-Write-Output ("  APP_BUILD_DATE  = " + $today)
-Write-Output ("  AssemblyVersion = " + $ver3 + ".0")
-Write-Output ("  " + (Split-Path $vf -Leaf).PadRight(15) + " = " + $ver3)
+$utf8 = [Text.UTF8Encoding]::new($false)
+[IO.File]::WriteAllText($core,$info,$utf8)
+[IO.File]::WriteAllText($program,$entry,$utf8)
+[IO.File]::WriteAllText((Join-Path $root 'VERSION'),$ver + [Environment]::NewLine,$utf8)
+Write-Output "$Edition V$ver"

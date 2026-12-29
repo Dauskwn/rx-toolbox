@@ -1350,8 +1350,20 @@ public partial class MainForm
     }
 
     // 目标玩家名含空格或分号时自动包裹双引号，防止在控制台指令中截断参数
+    const string InvalidTargetTip = "昵称含引号或控制字符，请改用玩家 ID 或手动指定目标";
+
+    internal static bool ValidCommandTarget(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return true;
+        foreach (char c in value) if (char.IsControl(c)) return false;
+        string s = value.Trim();
+        int q = s.IndexOf('"');
+        return q < 0 || (q == 0 && s.Length > 2 && s.IndexOf('"',1) == s.Length-1);
+    }
+
     internal static string QuoteTargetName(string idText)
     {
+        if (!ValidCommandTarget(idText)) return "";
         string idTxt = (idText ?? "").Trim();
         if (idTxt.Length == 0) return "";
         if ((idTxt.IndexOf(' ') >= 0 || idTxt.IndexOf(';') >= 0)
@@ -1363,6 +1375,7 @@ public partial class MainForm
     // 右键「复制带引号昵称」专用：无论是否含空格或分号，一律包裹双引号
     internal static string ForceQuoteTargetName(string idText)
     {
+        if (!ValidCommandTarget(idText)) return "";
         string idTxt = (idText ?? "").Trim();
         if (idTxt.Length == 0) return "";
         if (idTxt.StartsWith("\"") && idTxt.EndsWith("\"") && idTxt.Length >= 2)
@@ -1374,10 +1387,22 @@ public partial class MainForm
     static string ApplyTargetName(string raw, string idText)
     {
         if (string.IsNullOrEmpty(raw)) return raw ?? "";
+        if (raw.IndexOf('^') < 0) return raw;
+        if (!ValidCommandTarget(idText)) return "";
         string idTxt = QuoteTargetName(idText);
         if (idTxt.Length == 0) return raw;
-        if (raw.IndexOf('^') < 0) return raw;
-        return raw.Replace("^", idTxt);
+        if (idTxt[0] != '"' || raw.IndexOf('"') < 0) return raw.Replace("^", idTxt);
+        // 模板已有引号时只插入名字，避免双层引号将分号暴露在引号之外。
+        string inner = idTxt.Substring(1, idTxt.Length - 2);
+        var result = new System.Text.StringBuilder();
+        bool quoted = false;
+        foreach (char c in raw)
+        {
+            if (c == '"') quoted = !quoted;
+            if (c == '^') result.Append(quoted ? inner : idTxt);
+            else result.Append(c);
+        }
+        return result.ToString();
     }
 
     // ! 开头的命令默认「ulx + 名字」，但 ULX 里这几个是下划线写法：

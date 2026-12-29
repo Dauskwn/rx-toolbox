@@ -524,7 +524,7 @@ public class CommandPaletteForm : Form
     {
         playerQuery = "";
         if (string.IsNullOrEmpty(text)) return false;
-        if (text[0] != '@') return false;
+        if (text[0] != '@' && text[0] != '＠') return false;
         playerQuery = text.Substring(1).TrimStart();
         return true;
     }

@@ -280,7 +280,7 @@ public partial class MainForm : Form
     int sent = 0;
     DateTime lastUi = DateTime.MinValue;
 
-    static readonly string[] GameProcs = { "gmod", "gmod_win64" };
+
     static readonly object[] TapIntervals = { "100 ms", "200 ms", "300 ms", "500 ms", "900 ms" };
 
     public void NotifyInternalError()
@@ -306,7 +306,7 @@ public partial class MainForm : Form
                 if (Native.PidOf(fg) == cur.Id) return true;
             }
             string fp = Native.ForegroundProcess();
-            return Array.IndexOf(GameProcs, fp) >= 0;
+            return Native.IsGmodProcess(fp);
         }
         catch { return false; }
     }
@@ -337,6 +337,14 @@ public partial class MainForm : Form
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }
         catch { }
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        // 最小化时 Windows 会暂时报告零尺寸，保留子窗口的布局直到恢复。
+        // 让恢复后的正常布局继续处理跨屏、最大化及实际尺寸变化。
+        if (WindowState == FormWindowState.Minimized || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        base.OnLayout(e);
     }
 
     protected override void WndProc(ref Message m)
@@ -464,6 +472,8 @@ public partial class MainForm : Form
         UpdateHotkeyLabels();
         if (!string.IsNullOrEmpty(crossImgToLoad)) LoadCrosshairImage(crossImgToLoad, true);
         ReconcileCrossPreset();
+        initializingSettings = false;
+        if (deferredSettingsSave) SaveSettings();
 
         string startTab = Environment.GetEnvironmentVariable("RX_START_TAB");
         if (string.IsNullOrEmpty(startTab)) startTab = startupKey;
@@ -506,7 +516,11 @@ public partial class MainForm : Form
     {
         try
         {
-            if (string.IsNullOrEmpty(body)) return false;
+            if (string.IsNullOrEmpty(body))
+            {
+                if (!ValidCommandTarget(globalTargetName) || title == "玩家昵称(引号)") toast.ShowText(InvalidTargetTip);
+                return false;
+            }
             if (TrySetClipboardText(body))
             {
                 toast.ShowText("已复制：" + title);
@@ -601,7 +615,8 @@ public partial class MainForm : Form
 
     void RecordOrigColors(Control c)
     {
-        if (c == null || (origFore.ContainsKey(c) && origBack.ContainsKey(c))) return;
+        if (c == null || c.IsDisposed || (origFore.ContainsKey(c) && origBack.ContainsKey(c))) return;
+        c.Disposed += OnThemedControlDisposed;
         Color of = c.ForeColor;
         Color ob = c.BackColor;
         if (!(c is CrosshairPreview))
@@ -1043,6 +1058,7 @@ public partial class MainForm : Form
         if (lblHeaderTitle != null) lblHeaderTitle.ForeColor = ThemePalette.TextPrimary;
         if (lblHeaderSub != null) lblHeaderSub.ForeColor = ThemePalette.TextMuted;
         if (pageHost != null) pageHost.BackColor = ThemePalette.Surface;
+        RenderBulletins();
         if (navRail != null) navRail.Invalidate();
         if (statusPillBar != null) statusPillBar.Invalidate();
         if (adminRightHost != null) adminRightHost.BackColor = ThemePalette.Canvas;
@@ -1086,9 +1102,16 @@ public partial class MainForm : Form
         Invalidate(true);
     }
 
+    void OnThemedControlDisposed(object sender, EventArgs args)
+    {
+        // 父窗体发出 Disposed 时子控件已脱离控件树。
+        ForgetOrigColors((Control)sender);
+    }
+
     internal void ForgetOrigColors(Control c)
     {
         if (c == null) return;
+        c.Disposed -= OnThemedControlDisposed;
         origFore.Remove(c);
         origBack.Remove(c);
         themeHooked.Remove(c);
@@ -1115,7 +1138,6 @@ public partial class MainForm : Form
             if (dlg.IsHandleCreated) Native.SetDarkTitleBar(dlg.Handle, true);
         }
         ThemeControlTree(dlg);
-        dlg.Disposed += delegate { ForgetOrigColors(dlg); };
     }
 
     // 开发用：RX_DUMP_UI=1 把每页控件的文本/坐标/可见性写到 dump-ui.log，
@@ -1444,6 +1466,7 @@ public partial class MainForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        InitBulletins();
         var failedFiles = new List<string>();
         if (settingsReloadFailed) failedFiles.Add("设置");
         if (favoritesReadFailed) failedFiles.Add("服务器收藏");
@@ -1695,6 +1718,7 @@ public partial class MainForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         isClosing = true;
+        if (activePalette != null && !activePalette.IsDisposed) activePalette.Close();
         ReleaseFilterKeys();
         StopFilter(true);
         try

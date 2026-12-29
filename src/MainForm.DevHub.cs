@@ -576,34 +576,6 @@ public partial class MainForm
         }
     }
 
-    void LoadHubSettings()
-    {
-        try
-        {
-            if (string.IsNullOrEmpty(paths.Settings) || !File.Exists(paths.Settings)) return;
-            string encVal = "";
-            string plainVal = "";
-            foreach (string line in File.ReadAllLines(paths.Settings, Encoding.UTF8))
-            {
-                int eq = line.IndexOf('=');
-                if (eq <= 0) continue;
-                string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
-                if (k == "DevTools") devToolsOn = (v == "1");
-                else if (k == "HubUrl") hubUrl = v;
-                else if (k == "HubKeyEnc") encVal = v;
-                else if (k == "HubKey") plainVal = v;
-            }
-            string dec = UnprotectHubKey(encVal);
-            hubKey = !string.IsNullOrEmpty(dec) ? dec : plainVal;
-        }
-        catch (Exception ex) { Native.LogWarn("LoadHubSettings", ex); }
-    }
-
-    void SaveHubSettings()
-    {
-        SaveSettings();
-    }
-
     // ---------------- 开发者工具 ----------------
     // 数据快照文件格式（Tab 分隔，Excel 可直接打开）：
 
@@ -907,7 +879,7 @@ public partial class MainForm
         // ---------- 在线版本库 ----------
         y = AddAboutSection(host, "在线版本库", x, y, w + 10);
 
-        LoadHubSettings();
+
         int versionsY=y;
         y=connectionY;
 
@@ -944,10 +916,14 @@ public partial class MainForm
             if (hubBusy) { toast.ShowText("正在处理上一项请求，请稍候"); return false; }
             string address = txtHubUrl.Text.Trim().TrimEnd('/');
             if (!ValidHub(address, Program.IsDev)) { DevSetStatus("请填写管理版版本库地址：https://rx-toolbox.pages.dev/api"); return false; }
+            string oldUrl = hubUrl, oldKey = hubKey, oldCipher = preservedHubCipher;
             hubUrl = address;
             hubKey = txtHubKey.Text.Trim();
-            SaveHubSettings();
-            return true;
+            if (hubKey.Length > 0) preservedHubCipher = "";
+            if (TrySaveSettings()) return true;
+            hubUrl = oldUrl; hubKey = oldKey; preservedHubCipher = oldCipher;
+            DevSetStatus("保存失败，原配置已保留。请检查设置文件是否被占用。");
+            return false;
         };
         var bSave = new Button();
         bSave.Text = "保存设置";

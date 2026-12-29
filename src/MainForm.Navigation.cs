@@ -202,7 +202,9 @@ public partial class MainForm
             finally { suppressGlobalTargetEvent = false; }
         }
         UpdateHeaderBar();
-        if (recordHistory && clean.Length > 0)
+        if (recordHistory && !ValidCommandTarget(clean))
+            toast.ShowText(InvalidTargetTip);
+        else if (recordHistory && clean.Length > 0)
         {
             recentTargets.RemoveAll(delegate(string s) { return string.Equals(s, clean, StringComparison.OrdinalIgnoreCase); });
             recentTargets.Insert(0, clean);
@@ -334,6 +336,7 @@ public partial class MainForm
                 SetGlobalTarget(txtGlobalTarget.Text, true);
                 ke.Handled = true;
                 ke.SuppressKeyPress = true;
+                if (!ValidCommandTarget(globalTargetName)) return;
                 toast.ShowText(string.IsNullOrEmpty(globalTargetName) ? "目标已重置为 ^（自己）" : ("全局目标已设为：" + globalTargetName));
             }
             else if (ke.KeyCode == Keys.Escape)
@@ -397,6 +400,7 @@ public partial class MainForm
         pageHost.BackColor = ThemePalette.Surface;
 
         adminRightHost.Controls.Add(pageHost);
+        BuildBulletinBar(adminRightHost);
         adminRightHost.Controls.Add(headerBar);
 
         Controls.Add(adminRightHost);
@@ -786,6 +790,7 @@ public partial class MainForm
             delegate(string pickedName)
             {
                 SetGlobalTarget(pickedName, true);
+                if (!ValidCommandTarget(pickedName)) return;
                 toast.ShowText(string.IsNullOrEmpty(pickedName)
                     ? "目标已重置为 ^（自己）"
                     : ("全局目标已设为：" + pickedName));
@@ -1063,10 +1068,8 @@ public partial class MainForm
     public static string ApplyCustomTarget(string body, string targetName)
     {
         if (string.IsNullOrEmpty(body)) return "";
-        string idTxt = (targetName ?? "").Trim();
-        string rep = idTxt.Length == 0 ? "^" : QuoteTargetName(idTxt);
         // 先统一模板中的占位符，再替换一次，避免再次解释昵称内的 ^ 或 {target}。
-        return body.Replace("{target}", "^").Replace("^", rep);
+        return ApplyTargetName(body.Replace("{target}", "^"), targetName);
     }
 
     void RefreshFavoritesPage()
@@ -1258,11 +1261,7 @@ public partial class MainForm
             Control[] boxes = pageHost.Controls.Find("tableFilter", true);
             foreach (Control c in boxes) if (c.Visible && c is TextBox) { c.Focus(); ((TextBox)c).SelectAll(); return true; }
         }
-        if (keyData == (Keys.Alt | Keys.K))
-        {
-            OpenCommandPalette(false);
-            return true;
-        }
+        // 搜索统一走已配置的全局热键或轮询，遵守暂停及仅游戏前台设置。
         return false;
     }
 

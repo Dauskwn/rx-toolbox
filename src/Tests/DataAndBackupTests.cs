@@ -293,6 +293,12 @@ public partial class MainForm
             && bChg.Count == 1 && bChg[0] == "甲"
             && bRem.Count == 1 && bRem[0] == "旧项", "");
 
+        string localCounts, pendingCounts;
+        var addedLocal = new List<string> { DevJoinItem("本地新增", "!new", "", "", "") };
+        DescribeTableChange(addedLocal, new string[0], true, out localCounts);
+        DescribeTableChange(addedLocal, new string[0], false, out pendingCounts);
+        chk("差异详情按底表到本地、本地到待更新分别计数", localCounts == "新增 1 / 修改 0 / 移除 0"
+            && pendingCounts == "新增 0 / 修改 0 / 移除 1", localCounts + " " + pendingCounts);
         int secAdd, secChg, secDel;
         ComputeTabDiff(
             new string[] { "分组A", DevJoinItem("L85", "!g a1", "", "", ""), "分组B", DevJoinItem("L85", "!g b1", "", "", "") },
@@ -450,13 +456,19 @@ public partial class MainForm
             && File.ReadAllText(testPins) == "before" && RestoreBackupFiles(bakTestDir,badTable,false,false,false,false,false,false,out appErr,true)
             && File.ReadAllText(testPins) == "test", appErr);
 
-        // 测试自动备份轮转清理（只删多余 *_auto*.rxbak，不动 manual）
+        // 自动备份需同时满足工具箱文件命名规则和内部类型。
         for (int k = 1; k <= 5; k++)
-            File.WriteAllText(Path.Combine(bakSubDir, "20261117-00000" + k + "_auto.rxbak"), "{}", Encoding.UTF8);
+            CreateBackupArchiveToFile(Path.Combine(bakSubDir, "20261117-00000" + k + "_auto.rxbak"),
+                bakTestDir, bakTestDir, "", "auto", "", out bakErr);
+        string userCopy = Path.Combine(bakSubDir, "个人_auto_留档.rxbak");
+        string disguised = Path.Combine(bakSubDir, "20261118-000000_auto.rxbak");
+        File.Copy(bakPkg, userCopy);
+        File.Copy(bakPkg, disguised);
         int pruned = PruneAutoBackups(bakSubDir, 2);
         chk("自动备份数量裁剪且保留手动备份",
             pruned == 3
-            && Directory.GetFiles(bakSubDir, "*_auto*.rxbak").Length == 2
+            && Directory.GetFiles(bakSubDir, "20261117-*_auto.rxbak").Length == 2
+            && File.Exists(userCopy) && File.Exists(disguised)
             && File.Exists(bakPkg), "pruned=" + pruned);
 
         string sampleStatsJson = "{\"ok\":true,\"fetchedAt\":\"2026-12-16 20:00:00\",\"cached\":true,\"days\":14,"

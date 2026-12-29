@@ -10,6 +10,8 @@ public partial class MainForm
 {
     // ---------- 配置持久化 ----------
     bool settingsReloadFailed = false;
+    bool initializingSettings = true, deferredSettingsSave;
+    string preservedHubCipher = "";
     bool LoadSettings()
     {
         bool migratedTimerPreset = false;
@@ -20,6 +22,34 @@ public partial class MainForm
             catch (FileNotFoundException) { return false; }
             suppressSettingsSave = true;
             suppressTimerCtrl = true;
+            // 备份可能来自较早的版本。未出现的选项不能沿用还原前的热键和外观。
+            Array.Copy(HKDefVk, hkVk, HK_COUNT);
+            Array.Copy(HKDefMod, hkMod, HK_COUNT);
+            if (!initializingSettings)
+            {
+                ReleaseAllActiveMacros("reload");
+                ReleaseCardKeys();
+            }
+            keyMacros = KeyMacroItem.CreateDefaultMacros();
+            macrosEnabled = macrosGameOnly = true;
+            themeMode = 2;
+            autoUpdateOn = true;
+            navRailCollapsed = false;
+            chkPref.Clear();
+            chkPrefLoaded = false;
+            chkPrefAuthoritative = false;
+            crossImgToLoad = "";
+            if (!initializingSettings)
+            {
+                crossPresets = CrosshairPreset.CreateDefaultPresets();
+                new CrosshairPreset().ApplyScalarToOverlay(overlay);
+                overlay.CustomRgb = 0xff0088;
+                timerPresets = TimerChainPreset.CreateDefaultPresets();
+                activePresetIdx = 0;
+                timerNodes = timerPresets[0].Nodes.ConvertAll(n => n.Clone());
+                timerFontSize = 28; timerColorIdx = 0; timerAnchorIdx = 1; timerOffX = 0; timerOffY = 24;
+                timerAutoOffsetSec = 0;
+            }
             closeToTrayOn = false;
             startupKey = "";
             CardListMode = false;
@@ -43,6 +73,12 @@ public partial class MainForm
             lastRoundWatches.Clear();
             srvSortCol = -1;
             srvSortAsc = true;
+            recentTargets.Clear();
+            paletteOpacityPct = CommandPaletteForm.DefaultOpacityPct;
+            paletteDockMode = CommandPaletteForm.DockCenter;
+            paletteExcluded = "模型表";
+            devToolsOn = false;
+            string hubCipher = "", hubLegacy = "";
             onlinePickerAddr = "";
             onlinePickerHideBots = true;
             onlinePickerSortMode = 0;
@@ -88,10 +124,10 @@ public partial class MainForm
                     {
                         if (hi == 8) hasHotkey8 = true;
                         int nvk = hv / 16, nmod = hv % 16;
-                        if (nvk >= 8 && nvk <= 255 && !IsReservedHotkey(nvk, nmod))
+                        if (nvk >= 8 && nvk <= 255 && nmod <= 7 && !IsReservedHotkey(nvk, nmod))
                         {
                             hkVk[hi - 1] = nvk;
-                            hkMod[hi - 1] = nmod & 0x000F;
+                            hkMod[hi - 1] = nmod;
                         }
                     }
                     continue;
@@ -99,6 +135,15 @@ public partial class MainForm
                 if (k == "MySteamName")
                 {
                     mySteamName = v;
+                    continue;
+                }
+                if (k == "DevTools") { devToolsOn = v == "1"; continue; }
+                if (k == "HubUrl") { hubUrl = v; continue; }
+                if (k == "HubKeyEnc") { hubCipher = v; continue; }
+                if (k == "HubKey") { hubLegacy = v; continue; }
+                if (k == "RecentTarget")
+                {
+                    if (v.Length > 0 && recentTargets.Count < 8 && ValidCommandTarget(v)) recentTargets.Add(v);
                     continue;
                 }
                 if (k == "PaletteExcluded")
@@ -403,6 +448,10 @@ public partial class MainForm
                     if (cmbSlotAfter != null) cmbSlotAfter.SelectedIndex = iv;
                 }
             }
+            hubKey = hubCipher.Length > 0 ? UnprotectHubKey(hubCipher) : hubLegacy;
+            preservedHubCipher = hubKey.Length == 0 ? hubCipher : "";
+            if (txtHubUrl != null) txtHubUrl.Text = hubUrl;
+            if (txtHubKey != null) txtHubKey.Text = hubKey;
             if (!hasHotkey8 && hkVk[4] == 0x78 && hkMod[4] == 0x0002)
             {
                 hkVk[4] = 0x7A;
@@ -497,13 +546,14 @@ public partial class MainForm
     void SaveSettings()
     {
         if (suppressSettingsSave || settingsReloadFailed || string.IsNullOrEmpty(paths.Settings)) return;
+        if (initializingSettings) { deferredSettingsSave = true; return; }
         if (!TrySaveSettings() && toast != null && !IsDisposed && !Disposing)
             toast.ShowText("设置未保存。请检查文件权限和磁盘空间。");
     }
 
     bool TrySaveSettings()
     {
-        if (settingsReloadFailed || suppressSettingsSave || string.IsNullOrEmpty(paths.Settings)) return false;
+        if (initializingSettings || settingsReloadFailed || suppressSettingsSave || string.IsNullOrEmpty(paths.Settings)) return false;
         try
         {
             var ini = new SettingsStore();
@@ -586,8 +636,11 @@ public partial class MainForm
             ini.Set("PaletteOpacity", paletteOpacityPct);
             ini.Set("PaletteDock", paletteDockMode);
             ini.Set("PaletteExcluded", paletteExcluded.Length == 0 ? "*" : paletteExcluded);
-            if (recentTargets.Count > 0)
-                ini.Set("RecentTargets", string.Join("|", recentTargets.ToArray()));
+            if (recentTargets.Exists(n => n.Contains("|")))
+            {
+                foreach (string name in recentTargets) ini.Set("RecentTarget", name);
+            }
+            else if (recentTargets.Count > 0) ini.Set("RecentTargets", string.Join("|", recentTargets.ToArray()));
             if (!string.IsNullOrEmpty(onlinePickerAddr))
                 ini.Set("OnlinePickerAddr", onlinePickerAddr);
             ini.Set("OnlinePickerHideBots", onlinePickerHideBots ? 1 : 0);
@@ -602,8 +655,9 @@ public partial class MainForm
             {
                 string encKey = ProtectHubKey(hubKey);
                 if (!string.IsNullOrEmpty(encKey)) ini.Set("HubKeyEnc", encKey);
-                else Native.Log("ProtectHubKey failed; skipped plaintext HubKey persistence");
+                else { Native.Log("ProtectHubKey failed; keeping previous settings"); return false; }
             }
+            else if (preservedHubCipher.Length > 0) ini.Set("HubKeyEnc", preservedHubCipher);
             // 收藏轮询的勾选偏好；一个都没勾也要写（表示"用户就是要全不选"）
             var picked = new List<string>();
             if (lvSrv != null)

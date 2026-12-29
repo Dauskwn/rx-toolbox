@@ -1,18 +1,27 @@
 # RX 工具箱
 
-## V2.0.7
+## V2.0.8
 
 - 公开版仅附示例数据，完整数据请向社区管理员获取。
-- 自动倒计时支持分别编辑常规 17 分钟和 5K 18 分钟时间链，实战提醒跟随服务器模式切换。
-- 倒计时悬浮窗可拖动定位，自动倒计时可显示服务器和剩余局数。
-- 新增智能调色，数字与背景撞色时平滑换色，辅助文字随明暗调整。
-- 调整倒计时按钮位置，切换计时模式后悬浮窗开关仍在原处。
-- 新增 MIO 工坊资源检查，可筛选缺失或待更新的资源并打开对应工坊页面。
-- 加快美化包较多时打开回收区的速度。
-- 挤服助手显示重试保护等待状态，减少无效查询。
-- 新版本提醒移到侧栏，避免与进服提示轮播。
-- 高分屏可在设置中开启「增强界面清晰度」，重启后生效。
-- 关于与更新页支持按本机程序哈希查询卡巴斯基检测报告。
+
+### 两版共用
+
+- 新增消息公告，可查看服务器按键变动提醒，点「我知道了」后同一条不再重复提醒。
+- 美化管理用黄色标出待启用的包，用红色标出待禁用的包，应用前更容易核对。
+- 减少挤服助手从任务栏还原时的卡顿和画面撕裂。
+- 改善连续识屏时对短暂加载进度条的识别，降低重复连接的可能。
+- 自定义按键与滤镜快捷键冲突时会提示，避免两个功能一起触发。
+- 修复长按热键时可能连续触发的问题。
+- 倒计时有多条事件同时触发时，预告和当前提醒都能看到完整列表。
+
+### 管理版
+
+- 指令表从 122 条扩充到 238 条，按用途分组，常用反向指令紧跟在对应指令后。
+- 指令备注补充聊天别名和未测试提示，移除开发者专属指令。
+- 修正 19 条 SCP 聊天刷新指令的大小写，解决部分角色刷不出来的问题。
+- Alt+K 支持用全角 ＠ 选人，韩文昵称更容易搜到，复制时保留原名。
+- Type-191 移至物品表的步枪分类，可用「191式」搜索。
+- 搜索「汉堡」也能找到蟹黄堡。
 
 ## 功能
 
@@ -69,7 +78,7 @@ powershell -File build\build.ps1
 
 ```powershell
 set RX_SELFTEST=1
-dist\Rx工具箱.exe        :: 不建窗口跑断言（76 项），结果写 selftest.log，失败退出码 1
+dist\Rx工具箱.exe        :: 不建窗口跑断言，结果写 selftest.log，失败退出码 1
 
 set RX_DUMP_UI=1
 dist\Rx工具箱.exe        :: 把每个页签的控件坐标写成 dump-ui.log
@@ -79,10 +88,12 @@ dist\Rx工具箱.exe --dev  :: 多实例 + 标题带 DEV，方便与正式版同
 
 ## 隐私
 
-本程序不收集任何数据。只有两处会联网，且都需要你主动触发：
-
-- 检查更新：拉取一个 `version.json`
-- 在线版本库：上传/下载数据表（地址和密钥自己填）
+- 启动时默认检查版本和公告，更新源及镜像可收到请求 IP 和工具箱版本，服务端可据此统计使用量。可在「设置 → 更新与备份」关闭自动检查，手动检查和下载仍会联网。
+- 启动时会查询收藏服务器。刷新、进服提醒、挤服和自动倒计时可能继续向游戏服务器、状态代理或状态站查询人数、玩家名单及回合信息。可移除收藏、停止监测或切换到手动倒计时。关闭自动更新只影响更新检查。
+- 加载远程图片会访问图片所在站点。主动上传图片时，图片会交给所选图床（RX 图床或 PICUI）。持有直链的人可以查看图片，请先遮挡隐私信息。仅使用本地图片可避免这类上传。
+- 提交反馈时，RX 反馈服务会收到正文、填写的联系方式和所选截图链接。截图会上传到 RX 图床。提交前可预览或取消附带环境与错误摘要，也可移除截图。请勿提交密码或密钥。
+- 点击外部链接或使用浏览器查验时，目标站点会收到浏览器请求及链接所含的信息。仅查看工具箱内计算的文件摘要不会上传程序。
+- 管理版的在线版本库会按你的操作向配置的服务发送凭证和所选数据。无需使用时可不配置。云端看板使用已配置的服务查询统计信息。
 
 ## Code signing policy
 
@@ -90,10 +101,7 @@ dist\Rx工具箱.exe --dev  :: 多实例 + 标题带 DEV，方便与正式版同
 
 - Committers and reviewers: [@Dauskwn](https://github.com/Dauskwn) (repository owner)
 - Approvers: [@Dauskwn](https://github.com/Dauskwn)
-- Privacy policy: This program will not transfer any information to other networked systems unless
-  specifically requested by the user or the person installing or operating it. The only network
-  operations are an optional update check and an optional, user-configured data synchronisation
-  endpoint, both triggered explicitly by the user.
+- Privacy policy: See [network activity and privacy](#隐私) for startup requests, optional services and user controls.
 - Build: `.github/workflows/build.yml` compiles `src/*.cs` + `build/program.cs` with the `csc.exe`
   bundled with .NET Framework 4.8, runs `RX_SELFTEST=1` verification, then submits the artifact for signing.
 - Status: signing application in progress.

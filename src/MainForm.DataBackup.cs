@@ -669,16 +669,52 @@ public partial class MainForm
         }
     }
 
+    static bool HasAutoBackupHeader(string path)
+    {
+        // 只读本程序写出的固定头，手工重命名的备份不占用轮转名额。
+        try
+        {
+            var header = new char[512];
+            using (var reader = new StreamReader(path, Encoding.UTF8, true))
+            {
+                int count = reader.ReadBlock(header, 0, header.Length);
+                string text = new string(header, 0, count);
+                int files = text.IndexOf("\"files\"", StringComparison.Ordinal);
+                return files > 0 && text.Substring(0, files).Contains("\"kind\": \"auto\"");
+            }
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     public static int PruneAutoBackups(string backupDir, int keepMax)
     {
         int removed = 0;
         if (string.IsNullOrEmpty(backupDir) || !Directory.Exists(backupDir) || keepMax < 0) return 0;
         try
         {
-            var autoFiles = new List<string>(Directory.GetFiles(backupDir, "*_auto*.rxbak"));
-            autoFiles.Sort(delegate(string a, string b) { return string.CompareOrdinal(b, a); }); // 降序：最新在前
+            var autoFiles = new List<string>();
+            foreach (string path in Directory.GetFiles(backupDir, "*_auto.rxbak"))
+            {
+                string name = Path.GetFileName(path);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"\A[0-9]{8}-[0-9]{6}(?:_[1-9][0-9]?)?_auto\.rxbak\z")) continue;
+                DateTime stamp;
+                if (DateTime.TryParseExact(name.Substring(0,15), "yyyyMMdd-HHmmss",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out stamp) && HasAutoBackupHeader(path))
+                    autoFiles.Add(path);
+            }
+            autoFiles.Sort(delegate(string a, string b) {
+                int order = string.CompareOrdinal(Path.GetFileName(b).Substring(0,15), Path.GetFileName(a).Substring(0,15));
+                if (order != 0) return order;
+                order = b.Length.CompareTo(a.Length);
+                return order != 0 ? order : string.CompareOrdinal(b, a);
+            });
             for (int i = keepMax; i < autoFiles.Count; i++)
             {
+                string created, version, kind, note, error;
+                List<string> keys;
+                if (!ParseBackupSummary(autoFiles[i], out created, out version, out kind, out note, out keys, out error)
+                    || kind != "auto") continue;
                 try { File.Delete(autoFiles[i]); removed++; } catch { }
             }
         }
@@ -786,7 +822,28 @@ public partial class MainForm
                         });
                     else if (!hasPresets) sanitizedSettings = Encoding.UTF8.GetBytes(settingsContent + "\r\nCrossImg=" + targetImg + "\r\n");
                 }
-                if (!writeFile(Path.Combine(dataDir, "settings.ini"), sanitizedSettings))
+                // 备份不携带凭据。只沿用目标机器已有的密文，不接受备份中的密钥或地址。
+                string localSettings = Path.Combine(dataDir, "settings.ini");
+                string localCipher = "", localHub = "";
+                try
+                {
+                    foreach (var entry in SettingsStore.Read(localSettings))
+                    {
+                        if (entry.Key == "HubKeyEnc" && entry.Value.StartsWith("dpapi:", StringComparison.Ordinal))
+                            localCipher = entry.Value;
+                        if (entry.Key == "HubUrl" && ValidHub(entry.Value, Program.IsDev)) localHub = entry.Value;
+                    }
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+                if (localCipher.Length > 0 || localHub.Length > 0)
+                {
+                    string text = Encoding.UTF8.GetString(sanitizedSettings).TrimStart('\uFEFF');
+                    if (localHub.Length > 0) text += "\r\nHubUrl=" + localHub;
+                    if (localCipher.Length > 0) text += "\r\nHubKeyEnc=" + localCipher;
+                    sanitizedSettings = Encoding.UTF8.GetBytes(text + "\r\n");
+                }
+                if (!writeFile(localSettings, sanitizedSettings))
                     throw new Exception("写入 settings.ini 失败");
             }
             return true;
@@ -912,17 +969,32 @@ public partial class MainForm
             "卡片原图缺失", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
+    bool PrepareSettingsForBackup()
+    {
+        if (!settingsReloadFailed) return TrySaveSettings();
+        // 读取失败后，禁止用默认值覆盖原文件。锁已解除时，直接备份磁盘内容。
+        try
+        {
+            using (File.OpenRead(paths.Settings)) { return true; }
+        }
+        catch (FileNotFoundException) { return true; }
+        catch (Exception ex) { Native.LogWarn("settings backup", ex); return false; }
+    }
+
     bool CreateBackupSnapshot(string kind, string note, out string createdFile)
     {
         createdFile = "";
         string dir = paths.Backups;
         if (string.IsNullOrEmpty(dir)) return false;
-        if (!TrySaveSettings()) { createdFile = "无法保存当前设置，请检查权限和磁盘空间。"; return false; }
+        if (!PrepareSettingsForBackup()) { createdFile = "无法备份当前设置，请解除文件占用后重试。"; return false; }
         string tag = (kind == "auto") ? "auto" : "manual";
         string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         string path = Path.Combine(dir, stamp + "_" + tag + ".rxbak");
-        for (int n = 1; File.Exists(path) && n < 100; n++)
+        for (int n = 1; File.Exists(path); n++)
+        {
+            if (n >= 100) { createdFile = "同一秒内备份重名过多，请重试"; return false; }
             path = Path.Combine(dir, stamp + "_" + n + "_" + tag + ".rxbak");
+        }
 
         string crossImg = (overlay != null) ? overlay.CustomImagePath : "";
         string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
@@ -1307,6 +1379,8 @@ public partial class MainForm
             {
                 crossImgToLoad = "";
                 if (!LoadSettings()) throw new IOException("设置读取失败");
+                navRail.SetCollapsed(navRailCollapsed);
+                RenderBulletins();
                 UpdateTrayIconVisibility();
                 ApplyDevToolsTab(devToolsOn);
                 ApplyTheme();
@@ -1432,9 +1506,14 @@ public partial class MainForm
         return text.ToString();
     }
 
-    void ShowDiffDetailsDialog(IWin32Window owner, string title, Dictionary<string, string[]> targetTables, string sourceDesc)
+    static string DescribeTableChange(List<string> local, string[] target, bool compareLocal, out string counts)
     {
-        string direction = sourceDesc + "（前：当前内容 → 后：目标数据）";
+        return compareLocal ? BuildTableDiffPreview(target, local.ToArray(), out counts)
+                            : BuildTableDiffPreview(local, target, out counts);
+    }
+
+    void ShowDiffDetailsDialog(IWin32Window owner, string title, Dictionary<string, string[]> targetTables, string direction, bool compareLocal = false)
+    {
         var summary = new StringBuilder().AppendLine(direction);
         var headings = new List<string>();
         var pages = new List<string>();
@@ -1445,7 +1524,7 @@ public partial class MainForm
             if (!targetTables.TryGetValue(tab, out targetArr) || targetArr == null) continue;
             if (TabListEquals(dataTabLists[i], targetArr)) continue;
             string counts;
-            string details = BuildTableDiffPreview(dataTabLists[i], targetArr, out counts);
+            string details = DescribeTableChange(dataTabLists[i], targetArr, compareLocal, out counts);
             string heading = "【" + tab + "】 " + counts;
             headings.Add(heading);
             pages.Add(direction + "\r\n\r\n" + heading + "\r\n" + details);
@@ -1516,6 +1595,9 @@ public partial class MainForm
         }
     }
 
+    bool dataFetchBusy;
+    Action<string> notifyDataFetch;
+
     void ShowDataBackupManager(IWin32Window owner)
     {
         using (var dlg = new Form())
@@ -1527,10 +1609,6 @@ public partial class MainForm
             dlg.MaximizeBox = false;
             dlg.ClientSize = new Size(780, 620);
             dlg.Font = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
-
-            bool netBusy = false;
-            bool dlgClosed = false;
-            dlg.FormClosed += delegate { dlgClosed = true; };
 
             var lblPendingInfo = new Label();
             lblPendingInfo.SetBounds(14, 12, 752, 22);
@@ -1662,9 +1740,9 @@ public partial class MainForm
                 }
 
                 bool usablePend = (pendingTables != null);
-                btnApplyKeep.Enabled = usablePend;
-                btnApplyAll.Enabled = usablePend;
-                btnDiscardPend.Enabled = hasPend;
+                btnApplyKeep.Enabled = !dataFetchBusy && usablePend;
+                btnApplyAll.Enabled = !dataFetchBusy && usablePend;
+                btnDiscardPend.Enabled = !dataFetchBusy && hasPend;
                 btnDiffDetail.Enabled = usablePend || ovSet.Count > 0;
 
                 if (usablePend)
@@ -1691,6 +1769,8 @@ public partial class MainForm
                 btnClearOneTab.Enabled = canClr;
             };
 
+            // 仅缓存当前对话框的列表行。实际恢复始终重读文件并执行完整校验。
+            var summaryRows = new Dictionary<string, Tuple<long, DateTime, ListViewItem>>(StringComparer.OrdinalIgnoreCase);
             Action refreshBackups = delegate
             {
                 lvBackups.Items.Clear();
@@ -1702,6 +1782,23 @@ public partial class MainForm
                     files.Sort(delegate(string a, string b) { return string.CompareOrdinal(b, a); });
                     for (int i = 0; i < files.Count; i++)
                     {
+                        long length;
+                        DateTime modified;
+                        try
+                        {
+                            var info = new FileInfo(files[i]);
+                            length = info.Length;
+                            modified = info.LastWriteTimeUtc;
+                        }
+                        catch (IOException) { continue; }
+                        catch (UnauthorizedAccessException) { continue; }
+                        Tuple<long, DateTime, ListViewItem> cached;
+                        if (summaryRows.TryGetValue(files[i], out cached) && cached.Item1 == length && cached.Item2 == modified)
+                        {
+                            backupPaths.Add(files[i]);
+                            lvBackups.Items.Add((ListViewItem)cached.Item3.Clone());
+                            continue;
+                        }
                         string cr, vr, kd, nt, pErr;
                         List<string> bKeys;
                         if (!ParseBackupSummary(files[i], out cr, out vr, out kd, out nt, out bKeys, out pErr))
@@ -1721,6 +1818,7 @@ public partial class MainForm
                         item.SubItems.Add(kd == "auto" ? "自动" : "手动");
                         item.SubItems.Add(nt ?? "");
                         item.SubItems.Add(string.Join(" · ", tags.ToArray()));
+                        summaryRows[files[i]] = Tuple.Create(length, modified, (ListViewItem)item.Clone());
                         lvBackups.Items.Add(item);
                     }
                 }
@@ -1735,17 +1833,24 @@ public partial class MainForm
                 btnBakDel.Enabled = hasSel;
             };
 
+            notifyDataFetch = delegate(string status)
+            {
+                if (dlg.IsDisposed) return;
+                btnFetchData.Enabled = !dataFetchBusy;
+                lblStatusBar.Text = status;
+                refreshTabs();
+            };
             btnFetchData.Click += delegate
             {
-                if (netBusy) return;
+                if (dataFetchBusy) return;
+                if (updBusy) { lblStatusBar.Text = "正在检查或下载更新，请稍后再试"; return; }
                 if (string.IsNullOrEmpty(updateUrl) || !IsAllowedUpdateUrl(updateUrl))
                 {
                     lblStatusBar.Text = "未配置有效的 https:// 更新地址";
                     return;
                 }
-                netBusy = true;
-                btnFetchData.Enabled = false;
-                lblStatusBar.Text = "正在查询并比对线上最新指令表…";
+                dataFetchBusy = true;
+                notifyDataFetch("正在查询并比对线上最新指令表…");
                 string uUrl = updateUrl;
                 var th = new Thread(delegate()
                 {
@@ -1758,7 +1863,8 @@ public partial class MainForm
                         if (!IsAllowedUpdateUrl(dUrl) || string.IsNullOrEmpty(dSha) || dSha.Length != 64)
                             throw new Exception("线上清单未提供有效的 https:// 数据表下载地址");
 
-                        string curSha = File.Exists(paths.Phrases) ? Sha256File(paths.Phrases) : "";
+                        string current = File.Exists(paths.Phrases) ? paths.Phrases : Data.SourcePath;
+                        string curSha = File.Exists(current) ? Sha256File(current) : "";
                         if (string.Equals(curSha, dSha, StringComparison.OrdinalIgnoreCase))
                         {
                             TryDeleteFile(paths.PendingData, 1);
@@ -1781,37 +1887,32 @@ public partial class MainForm
                         statusMsg = "检查/下载最新数据失败：" + ex.Message;
                     }
 
-                    try
+                    SafeBeginInvoke(delegate
                     {
-                        if (!dlgClosed && !dlg.IsDisposed && dlg.IsHandleCreated)
-                        {
-                            dlg.BeginInvoke((MethodInvoker)delegate
-                            {
-                                if (dlgClosed || dlg.IsDisposed) return;
-                                netBusy = false;
-                                btnFetchData.Enabled = true;
-                                lblStatusBar.Text = statusMsg;
-                                refreshTabs();
-                                UpdatePendingDataStateUi();
-                            });
-                        }
-                    }
-                    catch { }
+                        dataFetchBusy = false;
+                        UpdatePendingDataStateUi();
+                        if (notifyDataFetch != null) notifyDataFetch(statusMsg);
+                    });
                 });
                 th.IsBackground = true;
-                th.Start();
+                try { th.Start(); }
+                catch (Exception ex)
+                {
+                    dataFetchBusy = false;
+                    notifyDataFetch("启动下载失败：" + ex.Message);
+                }
             };
 
             btnDiffDetail.Click += delegate
             {
                 if (pendingTables != null)
-                    ShowDiffDetailsDialog(dlg, "待应用新版数据差异详情 (phrases.new.json)", pendingTables, "当前页面内容 vs 待应用新版");
+                    ShowDiffDetailsDialog(dlg, "待应用新版数据差异详情 (phrases.new.json)", pendingTables, "当前页面内容 → 待应用新版");
                 else
                 {
                     var baseMap = new Dictionary<string, string[]>();
                     for (int i = 0; i < dataTabLabels.Length; i++)
                         if (i < dataTabBase.Length) baseMap[dataTabLabels[i]] = dataTabBase[i];
-                    ShowDiffDetailsDialog(dlg, "本地修改与当前底表差异", baseMap, "本地当前内容 vs 当前官方底表 (phrases.json)");
+                    ShowDiffDetailsDialog(dlg, "本地修改与当前底表差异", baseMap, "当前官方底表 → 本地当前内容", true);
                 }
             };
 
@@ -1972,7 +2073,7 @@ public partial class MainForm
                     sfd.Title = "导出完整配置备份";
                     try { sfd.InitialDirectory = paths.Backups; } catch { }
                     if (sfd.ShowDialog(dlg) != DialogResult.OK) return;
-                    if (!TrySaveSettings()) { MessageBox.Show(dlg, "无法保存当前设置，已停止导出。请检查权限和磁盘空间。", "导出失败"); return; }
+                    if (!PrepareSettingsForBackup()) { MessageBox.Show(dlg, "无法读取或保存当前设置，请解除文件占用后重试。", "导出失败"); return; }
                     string crossImg = (overlay != null) ? overlay.CustomImagePath : "";
                     string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
                     string eErr;
@@ -2021,10 +2122,15 @@ public partial class MainForm
 
             dlg.AcceptButton = btnClose;
             dlg.CancelButton = btnClose;
-            refreshTabs();
-            refreshBackups();
-            ThemeDialog(dlg);
-            dlg.ShowDialog(owner);
+            try
+            {
+                if (dataFetchBusy) notifyDataFetch("正在查询并比对线上最新指令表…");
+                else refreshTabs();
+                refreshBackups();
+                ThemeDialog(dlg);
+                dlg.ShowDialog(owner);
+            }
+            finally { notifyDataFetch = null; }
         }
     }
 }
